@@ -27,6 +27,10 @@ interface PhotoEntryProps {
   onHighlightsChange?: (id: number, highlights: TextHighlight[]) => void;
   onAnchorPositionsChange?: (id: number, anchors: CommentAnchorPosition[]) => void;
   hoveredCommentId?: string | null;
+  // Called when a drop is handled directly by this slot, so the parent can
+  // dismiss its page-wide "drop photos here" overlay (which otherwise only
+  // clears on the page-level onDrop, which this slot intentionally stops).
+  onDropHandled?: () => void;
 }
 
 // ─── Fix 2: Local state in fields — parent state only updates on blur ─────────
@@ -128,6 +132,7 @@ const PhotoEntry: React.FC<PhotoEntryProps> = ({
   onHighlightsChange,
   onAnchorPositionsChange,
   hoveredCommentId,
+  onDropHandled,
 }) => {
 
   const {
@@ -304,7 +309,9 @@ const PhotoEntry: React.FC<PhotoEntryProps> = ({
             onDragLeave={() => setIsDragging(false)}
             onDrop={(e) => {
               e.preventDefault();
+              e.stopPropagation();
               setIsDragging(false);
+              onDropHandled?.();
               if (e.dataTransfer.files?.length) onImageChange(data.id, e.dataTransfer.files[0]);
             }}
           >
@@ -315,6 +322,7 @@ const PhotoEntry: React.FC<PhotoEntryProps> = ({
                 type="file"
                 accept="image/*"
                 onChange={handleFileChange}
+                onDrop={(e) => e.preventDefault()}
                 className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-pointer"
               />
             )}

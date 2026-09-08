@@ -362,6 +362,10 @@ const DfrSaskpower = ({ onBack, onBackDirect, initialData }: DfrSaskpowerProps):
     const justSavedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const projectTimestampRef = useRef<number | null>(initialData?.timestamp ?? null);
     const isSavingRef = useRef(false);
+    const pendingSyncRef = useRef(false);
+    const [serverSyncStatus, setServerSyncStatus] = useState<'synced' | 'pending'>('synced');
+    const performSaveCallbackRef = useRef<() => Promise<void>>(async () => {});
+    const currentDataRef = useRef(data);
     const isDirtyRef = useRef(isDirty);
     isDirtyRef.current = isDirty;
     const autosaveEnabledRef = useRef(autosaveEnabled);
@@ -1693,6 +1697,8 @@ const renderTextSection = async (
             }
 
             setIsDirty(false);
+            pendingSyncRef.current = false;
+            setServerSyncStatus('synced');
             setFileSynced(true);
             setAutosaveEnabled(true);
             setLastSyncedAt(new Date());
@@ -1702,12 +1708,28 @@ const renderTextSection = async (
             toast('Saved ✓');
         } catch (e) {
             console.error('Save failed:', e);
-            toast(`Save failed — ${e instanceof Error ? e.message : 'please try again.'}`, 'error');
+            if (savedFilePathRef.current) {
+                pendingSyncRef.current = true;
+                setServerSyncStatus('pending');
+            } else {
+                toast(`Save failed — ${e instanceof Error ? e.message : 'please try again.'}`, 'error');
+            }
         } finally {
             isSavingRef.current = false;
             setIsSyncing(false);
         }
     };
+    currentDataRef.current = data;
+    performSaveCallbackRef.current = () => performSave(currentDataRef.current);
+    useEffect(() => {
+        const id = setInterval(() => {
+            if (pendingSyncRef.current && savedFilePathRef.current && !isSavingRef.current) {
+                performSaveCallbackRef.current();
+            }
+        }, 30_000);
+        return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const handleQuickSave = async () => {
         if (isSavingRef.current) return;
@@ -2102,21 +2124,22 @@ Description: ${photo.description || 'N/A'}
                                 >
                                     <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${autosaveEnabled ? 'translate-x-4' : 'translate-x-0'}`} />
                                 </button>
-                                {(isSyncing || lastSyncedAt) && (
+                                {isSyncing ? (
                                     <span className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
-                                        {isSyncing ? (
-                                            <svg className="w-3 h-3 animate-spin text-[#007D8C]" viewBox="0 0 24 24" fill="none">
-                                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-                                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                                            </svg>
-                                        ) : (
-                                            <svg className="w-3 h-3 text-green-500" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor">
-                                                <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5"/>
-                                            </svg>
-                                        )}
-                                        <span>{isSyncing ? 'Syncing…' : `Synced ${lastSyncedAt!.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}</span>
+                                        <svg className="w-3 h-3 animate-spin text-[#007D8C]" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+                                        <span>Syncing…</span>
                                     </span>
-                                )}
+                                ) : serverSyncStatus === 'pending' ? (
+                                    <span className="flex items-center gap-1 text-[11px] text-amber-500 dark:text-amber-400">
+                                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/></svg>
+                                        <span>Saved locally · syncing</span>
+                                    </span>
+                                ) : lastSyncedAt ? (
+                                    <span className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
+                                        <svg className="w-3 h-3 text-green-500" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>
+                                        <span>Synced {lastSyncedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+                                    </span>
+                                ) : null}
                             </div>
                             {/* Save — primary action, handles first-save dialog automatically */}
                             <button onClick={handleQuickSave} title={justSaved ? 'Saved' : 'Save (Ctrl+S)'}
@@ -2325,6 +2348,7 @@ Description: ${photo.description || 'N/A'}
                                     data={photo}
                                     onDataChange={handlePhotoDataChange}
                                     onImageChange={handleImageChange}
+                                    onDropHandled={() => setIsDroppingFiles(false)}
                                     onRemove={removePhoto}
                                     onImageClick={setEnlargedImageUrl}
                                     errors={getPhotoErrors(photo.id)}
