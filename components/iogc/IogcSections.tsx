@@ -16,13 +16,13 @@ import BulletPointEditor, { CommentAnchorPosition } from '../BulletPointEditor';
 export const Section: React.FC<{ title: string; children: React.ReactNode; defaultOpen?: boolean }> = ({ title, children, defaultOpen = true }) => {
     const [open, setOpen] = useState(defaultOpen);
     return (
-        <div className="bg-white dark:bg-gray-800 shadow-md rounded-lg transition-colors duration-200 overflow-hidden">
+        <div className="xtec-report-card transition-colors duration-200" style={{ overflow: 'visible' }}>
             <button
                 type="button"
                 onClick={() => setOpen(o => !o)}
-                className="w-full flex items-center justify-between px-6 py-4 text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#007D8C]"
+                className="w-full flex items-center justify-between px-6 pt-5 pb-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#007D8C] rounded-t-xl"
             >
-                <h2 className="text-xl font-bold text-gray-800 dark:text-gray-100">{title}</h2>
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#007D8C]">{title}</h2>
                 <svg
                     className={`w-5 h-5 text-gray-500 dark:text-gray-400 flex-shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
                     fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
@@ -31,7 +31,7 @@ export const Section: React.FC<{ title: string; children: React.ReactNode; defau
                 </svg>
             </button>
             {open && (
-                <div className="px-6 pb-6 space-y-4 border-t border-gray-200 dark:border-gray-700 pt-4">
+                <div className="px-6 pb-6 space-y-4 border-t border-gray-100 dark:border-white/5 pt-4" style={{ overflow: 'visible' }}>
                     {children}
                 </div>
             )}
@@ -44,7 +44,7 @@ export const EditableField: React.FC<{
     type?: string; isTextArea?: boolean; rows?: number; placeholder?: string;
     isInvalid?: boolean; note?: string;
 }> = ({ label, value, onChange, type = 'text', isTextArea = false, rows = 1, placeholder = '', isInvalid = false, note }) => {
-    const cls = `block w-full p-2 border rounded-md shadow-sm focus:ring-2 focus:ring-[#007D8C] focus:border-[#007D8C] transition bg-white dark:bg-gray-700 text-black dark:text-white dark:placeholder-gray-400 ${isInvalid ? 'border-red-500' : 'border-gray-300 dark:border-gray-600'}`;
+    const cls = `block w-full p-2 border rounded-lg focus:ring-2 focus:ring-[#007D8C]/40 focus:border-[#007D8C] outline-none transition bg-gray-50 dark:bg-white/5 text-gray-800 dark:text-white placeholder-gray-400 dark:placeholder-gray-500 ${isInvalid ? 'border-red-500' : 'border-gray-200 dark:border-white/10'}`;
     const taRef = useRef<HTMLTextAreaElement>(null);
     const adjustHeight = useCallback(() => {
         if (taRef.current) {
@@ -55,7 +55,7 @@ export const EditableField: React.FC<{
     useEffect(() => { adjustHeight(); }, [value, adjustHeight]);
     return (
         <div>
-            {label && <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{label}</label>}
+            {label && <label className="block text-sm font-medium text-gray-700 dark:text-gray-400 mb-1">{label}</label>}
             {isTextArea ? (
                 <textarea ref={taRef} value={value} onChange={e => onChange(e.target.value)} rows={rows} className={cls} placeholder={placeholder} spellCheck style={{ overflow: 'hidden' }} onInput={adjustHeight} />
             ) : (
@@ -76,7 +76,7 @@ export const SelectField: React.FC<{
         <select
             value={value}
             onChange={e => onChange(e.target.value)}
-            className={`block w-full p-2 border rounded-md shadow-sm focus:ring-2 focus:ring-[#007D8C] focus:border-[#007D8C] transition bg-white dark:bg-gray-700 text-black dark:text-white ${isInvalid ? 'border-red-500' : 'border-gray-300 dark:border-gray-600'}`}
+            className={`block w-full p-2 border rounded-lg focus:ring-2 focus:ring-[#007D8C]/40 focus:border-[#007D8C] outline-none transition bg-gray-50 dark:bg-white/5 text-gray-800 dark:text-white ${isInvalid ? 'border-red-500' : 'border-gray-200 dark:border-white/10'}`}
         >
             <option value="">{placeholder}</option>
             {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
@@ -117,11 +117,16 @@ export const MultiCheckbox: React.FC<{
     </div>
 );
 
+/** Teal sub-heading inside a section (e.g. "General", "Lease Access and Security"), as in the report. */
+const SubHeading: React.FC<{ title: string }> = ({ title }) => (
+    <h3 className="text-[#007D8C] font-semibold pt-2">{title}</h3>
+);
+
 const QuestionBlock: React.FC<{ num: string; label: string; children: React.ReactNode; noteColor?: 'blue' | 'amber' }> = ({ num, label, children, noteColor }) => (
-    <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-3">
-        <div className="flex items-start gap-2">
-            <span className="bg-[#007D8C] text-white text-xs font-bold px-2 py-1 rounded min-w-[2rem] text-center">{num}</span>
-            <span className={`font-medium text-sm ${noteColor === 'amber' ? 'text-amber-700 dark:text-amber-400' : 'text-gray-800 dark:text-gray-200'}`}>{label}</span>
+    <div className="border border-gray-100 dark:border-white/5 rounded-lg p-4 space-y-3">
+        <div className="flex items-baseline gap-2">
+            <span className="text-[#007D8C] font-bold min-w-[1.75rem]">{num}.</span>
+            <span className={`font-semibold text-sm ${noteColor === 'amber' ? 'text-amber-700 dark:text-amber-400' : 'text-gray-700 dark:text-gray-200'}`}>{label}</span>
         </div>
         <div className="pl-2 space-y-3">{children}</div>
     </div>
@@ -148,7 +153,7 @@ const ReserveSelector: React.FC<{
                             onPresetChange(e.target.value); onValueChange(e.target.value);
                         }
                     }}
-                    className="block w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-black dark:text-white focus:ring-2 focus:ring-[#007D8C]"
+                    className="block w-full p-2 border border-gray-200 dark:border-white/10 rounded-lg bg-gray-50 dark:bg-white/5 text-gray-800 dark:text-white focus:ring-2 focus:ring-[#007D8C]/40 focus:border-[#007D8C] outline-none"
                 >
                     <option value="">Select reserve…</option>
                     {RESERVE_PRESETS.map(r => <option key={r} value={r}>{r}</option>)}
@@ -160,7 +165,7 @@ const ReserveSelector: React.FC<{
                         value={value}
                         onChange={e => onValueChange(e.target.value)}
                         placeholder="Enter reserve name and number"
-                        className="block w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-black dark:text-white focus:ring-2 focus:ring-[#007D8C]"
+                        className="block w-full p-2 border border-gray-200 dark:border-white/10 rounded-lg bg-gray-50 dark:bg-white/5 text-gray-800 dark:text-white focus:ring-2 focus:ring-[#007D8C]/40 focus:border-[#007D8C] outline-none"
                     />
                     <button
                         type="button"
@@ -200,13 +205,11 @@ interface CoverProps {
 }
 
 export const IogcCoverSection: React.FC<CoverProps> = ({ cover, topLevel, derivedComplianceStatus, onChange, onTopChange, onToggleArray, errors, highlights, inlineComments, onHighlightsChange, onInlineCommentsChange, onAnchorPositionsChange, hoveredCommentId, sectionKey = 'cover' }) => {
-    const compDisplay = derivedComplianceStatus || cover.complianceStatus;
-    const compLabel = compDisplay
-        ? isInCompliance(compDisplay) ? 'In compliance' : 'Not in compliance'
-        : null;
+    // Older files: complianceStatus followed item 46; show it in the two-option form.
+    const compDisplay = cover.complianceStatus ? (isInCompliance(cover.complianceStatus) ? 'In compliance' : 'Not in compliance') : '';
 
     return (
-        <Section title="IOGC Surface Lease Environmental Audit">
+        <Section title="1. Cover Sheet">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-4">
                     <EditableField label="IOGC File Number" value={cover.iogcFileNumber} onChange={v => onChange('iogcFileNumber', v)} isInvalid={errors.has('cover.iogcFileNumber')} />
@@ -233,47 +236,45 @@ export const IogcCoverSection: React.FC<CoverProps> = ({ cover, topLevel, derive
 
             <RadioGroup label="Site Status" options={SITE_STATUS_OPTIONS} value={cover.siteStatus} onChange={v => onChange('siteStatus', v)} />
             <MultiCheckbox label="Type of Site (select all that apply)" options={SITE_TYPE_OPTIONS} selected={cover.siteTypes} onToggle={item => onToggleArray('siteTypes', item)} />
-            <MultiCheckbox label="Commodity / Facility Flags" options={COMMODITY_OPTIONS} selected={cover.gasFlags} onToggle={item => onToggleArray('gasFlags', item)} />
+            {cover.siteTypes.includes('Other') && (
+                <EditableField label="Other (Specify)" value={cover.siteTypeOther || ''} onChange={v => onChange('siteTypeOther', v)} />
+            )}
+            <MultiCheckbox label="Gas / Oil / Facilities" options={COMMODITY_OPTIONS} selected={cover.gasFlags} onToggle={item => onToggleArray('gasFlags', item)} />
             <RadioGroup label="Audit Type" options={AUDIT_TYPE_OPTIONS} value={cover.auditType} onChange={v => onChange('auditType', v)} isInvalid={errors.has('cover.auditType')} />
 
             <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
-                <h3 className="font-bold text-gray-800 dark:text-gray-200 mb-3">Report Addresses</h3>
+                <h3 className="font-bold text-gray-800 dark:text-gray-200 mb-3">Report Addresses the Following</h3>
                 <div className="space-y-1">
-                    <RadioGroup label="Facilities" options={['Included', 'Not Included']} value={cover.reportAddressesFacilities} onChange={v => onChange('reportAddressesFacilities', v)} />
-                    <RadioGroup label="Vegetation" options={['Included', 'Not Included']} value={cover.reportAddressesVegetation} onChange={v => onChange('reportAddressesVegetation', v)} />
-                    <RadioGroup label="Housekeeping" options={['Included', 'Not Included']} value={cover.reportAddressesHousekeeping} onChange={v => onChange('reportAddressesHousekeeping', v)} />
-                    <RadioGroup label="Protection" options={['Included', 'Not Included']} value={cover.reportAddressesProtection} onChange={v => onChange('reportAddressesProtection', v)} />
-                    <RadioGroup label="Summary" options={['Included', 'Not Included']} value={cover.reportAddressesSummary} onChange={v => onChange('reportAddressesSummary', v)} />
-                    <RadioGroup label="Terms Review" options={['Included', 'Not Included']} value={cover.reportAddressesTermsReview} onChange={v => onChange('reportAddressesTermsReview', v)} />
+                    <RadioGroup label="All lease facilities including access road, associated borrow pits, and/or sumps" options={['Included', 'Not Included']} value={cover.reportAddressesFacilities} onChange={v => onChange('reportAddressesFacilities', v)} />
+                    <RadioGroup label="Vegetation Monitoring and Management (B)" options={['Included', 'Not Included']} value={cover.reportAddressesVegetation} onChange={v => onChange('reportAddressesVegetation', v)} />
+                    <RadioGroup label="General Housekeeping (C)" options={['Included', 'Not Included']} value={cover.reportAddressesHousekeeping} onChange={v => onChange('reportAddressesHousekeeping', v)} />
+                    <RadioGroup label="Environmental Protection and Safety (D)" options={['Included', 'Not Included']} value={cover.reportAddressesProtection} onChange={v => onChange('reportAddressesProtection', v)} />
+                    <RadioGroup label="Overall/Summary Environmental Audit Requirements (E)" options={['Included', 'Not Included']} value={cover.reportAddressesSummary} onChange={v => onChange('reportAddressesSummary', v)} />
+                    <RadioGroup label="Review of compliance with IOGC Environmental Protection Terms Letter" options={['Included', 'Not Included']} value={cover.reportAddressesTermsReview} onChange={v => onChange('reportAddressesTermsReview', v)} />
                 </div>
             </div>
 
             <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                 <h3 className="font-bold text-gray-800 dark:text-gray-200 mb-3">Attachments</h3>
                 <div className="space-y-1">
-                    <RadioGroup label="Terms/Conditions Letter" options={['Included', 'Not Included']} value={cover.attachTermsLetter} onChange={v => onChange('attachTermsLetter', v)} />
-                    <RadioGroup label="Site Sketch" options={['Included', 'Not Included']} value={cover.attachSiteSketch} onChange={v => onChange('attachSiteSketch', v)} />
+                    <RadioGroup label="Copy of IOGC Environmental Protection Terms Letter" options={['Included', 'Not Included']} value={cover.attachTermsLetter} onChange={v => onChange('attachTermsLetter', v)} />
+                    <RadioGroup label="Site sketch and survey (includes all structures such as access road, berms, USTs, etc.)" options={['Included', 'Not Included']} value={cover.attachSiteSketch} onChange={v => onChange('attachSiteSketch', v)} />
                     <RadioGroup label="Site Photos" options={['Included', 'Not Included']} value={cover.attachSitePhotos} onChange={v => onChange('attachSitePhotos', v)} />
-                    <RadioGroup label="Follow-Up Report" options={['Included', 'Not Included']} value={cover.attachFollowUp} onChange={v => onChange('attachFollowUp', v)} />
+                    <RadioGroup label="Follow Up Compliance Reporting – Photo Log" options={['Included', 'Not Included']} value={cover.attachFollowUp} onChange={v => onChange('attachFollowUp', v)} />
                 </div>
             </div>
 
-            <RadioGroup label="Copy Sent to First Nation" options={['Yes', 'No']} value={cover.copySentToFirstNation} onChange={v => onChange('copySentToFirstNation', v)} />
+            <RadioGroup label="Copy of Environmental Audit sent to the First Nation" options={['Yes', 'No']} value={cover.copySentToFirstNation} onChange={v => onChange('copySentToFirstNation', v)} />
 
-            {/* Compliance status — read-only, auto-derived from Item 46 */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between py-2 border-b border-gray-200 dark:border-gray-700">
-                <span className="font-medium text-gray-800 dark:text-gray-200">Compliance Status</span>
-                <div className="flex items-center gap-3 mt-2 sm:mt-0">
-                    <span className={`text-sm font-semibold px-3 py-1 rounded-full ${compLabel === 'In compliance' ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : compLabel ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400' : 'bg-gray-100 text-gray-400 dark:bg-gray-700 dark:text-gray-500'}`}>
-                        {compLabel ?? 'Not yet set'}
-                    </span>
-                    <span className="text-xs text-gray-400 dark:text-gray-500 italic">Auto-derived from Item 46</span>
-                </div>
+            <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+                <h3 className="font-bold text-gray-800 dark:text-gray-200 mb-1">Compliance</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">At the time of the audit. The title page uses item 46 (after any follow-up).</p>
             </div>
+            <RadioGroup label="Compliance at audit" options={['In compliance', 'Not in compliance']} value={compDisplay} onChange={v => onChange('complianceStatus', v)} />
 
-            <RadioGroup label="Summary of Non-Compliance Issues" options={['Included', 'N/A']} value={cover.nonComplianceSummaryIncluded} onChange={v => onChange('nonComplianceSummaryIncluded', v)} />
-            <RadioGroup label="Recommendations Included" options={['Included', 'N/A']} value={cover.recommendationsIncluded} onChange={v => onChange('recommendationsIncluded', v)} />
-            <RadioGroup label="Compliance Description Included" options={['Included', 'N/A']} value={cover.complianceDescriptionIncluded} onChange={v => onChange('complianceDescriptionIncluded', v)} />
+            <RadioGroup label="Summary of non-compliance issues" options={['Included', 'N/A']} value={cover.nonComplianceSummaryIncluded} onChange={v => onChange('nonComplianceSummaryIncluded', v)} />
+            <RadioGroup label="Recommendation(s) on how to bring site into compliance" options={['Included', 'N/A']} value={cover.recommendationsIncluded} onChange={v => onChange('recommendationsIncluded', v)} />
+            <RadioGroup label="Description and documentation of how site has been brought into compliance" options={['Included', 'Not Included', 'N/A']} value={cover.complianceDescriptionIncluded} onChange={v => onChange('complianceDescriptionIncluded', v)} />
 
             <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                 <h3 className="font-bold text-gray-800 dark:text-gray-200 mb-3">Professional Declaration</h3>
@@ -313,92 +314,96 @@ interface SectionAProps {
 }
 
 export const IogcSectionAPanel: React.FC<SectionAProps> = ({ data, onChange, onToggleArray, highlights, inlineComments, onHighlightsChange, onInlineCommentsChange, onAnchorPositionsChange, hoveredCommentId, sectionKey = 'a' }) => (
-    <Section title="Section A: First Year Environmental Audit Requirements">
+    <Section title="A – First Year (Only) Environmental Audit Requirements">
         <p className="text-sm text-blue-600 dark:text-blue-400 italic mb-2">
             This section applies to 1st Year audits only. It is hidden for subsequent audit types.
         </p>
 
-        <QuestionBlock num="Q1" label="Was an environmental monitor required and utilized during construction?">
-            <SelectField label="Environmental Monitor Required" options={YES_NO_NA} value={data.q1EnvMonitorRequired} onChange={v => onChange('q1EnvMonitorRequired', v)} />
-            <EditableField label="Monitor Name" value={data.q1MonitorName} onChange={v => onChange('q1MonitorName', v)} />
-            <EditableField label="Monitor Company" value={data.q1MonitorCompany} onChange={v => onChange('q1MonitorCompany', v)} />
-            <EditableField label="Start of Construction Date" value={data.q1StartConstructionDate} onChange={v => onChange('q1StartConstructionDate', v)} />
-            <RadioGroup label="Construction Method" options={['Single lift', 'Two-lift', 'Minimal Disturbance', 'Other']} value={data.q1ConstructionMethod} onChange={v => onChange('q1ConstructionMethod', v)} />
+        <QuestionBlock num="1" label="Environmental Monitor">
+            <SelectField label="Environmental Monitor Required" options={['Yes', 'No']} value={data.q1EnvMonitorRequired} onChange={v => onChange('q1EnvMonitorRequired', v)} />
+            <EditableField label="Name" value={data.q1MonitorName} onChange={v => onChange('q1MonitorName', v)} />
+            <EditableField label="Company" value={data.q1MonitorCompany} onChange={v => onChange('q1MonitorCompany', v)} />
+            <EditableField label="Start Construction Date" value={data.q1StartConstructionDate} onChange={v => onChange('q1StartConstructionDate', v)} />
+            <RadioGroup label="Lease Construction Methods" options={['Single lift stripping', 'Two-lift stripping', 'Minimal Disturbance', 'Other']} value={data.q1ConstructionMethod} onChange={v => onChange('q1ConstructionMethod', v)} />
             {data.q1ConstructionMethod === 'Other' && (
-                <EditableField label="Other Method (specify)" value={data.q1ConstructionMethodOther} onChange={v => onChange('q1ConstructionMethodOther', v)} />
+                <EditableField label="Other" value={data.q1ConstructionMethodOther} onChange={v => onChange('q1ConstructionMethodOther', v)} />
             )}
             <SelectField label="Soil Handling Practices" options={['Satisfactory', 'Unsatisfactory']} value={data.q1SoilHandling} onChange={v => onChange('q1SoilHandling', v)} />
-            {data.q1SoilHandling === 'Unsatisfactory' && (
+            {data.q1SoilHandling !== '' && (
                 <BulletPointEditor label="Explain" fieldId={`${sectionKey}.q1SoilHandlingExplain`} value={data.q1SoilHandlingExplain} highlights={highlights?.['q1SoilHandlingExplain']} inlineComments={inlineComments?.['q1SoilHandlingExplain']} onChange={v => onChange('q1SoilHandlingExplain', v)} onHighlightsChange={h => onHighlightsChange?.('q1SoilHandlingExplain', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q1SoilHandlingExplain', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q1SoilHandlingExplain`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             )}
             <EditableField label="Spud Date" value={data.q1SpudDate} onChange={v => onChange('q1SpudDate', v)} />
-            <BulletPointEditor label="Setbacks and Timing Restrictions" fieldId={`${sectionKey}.q1Setbacks`} value={data.q1Setbacks} highlights={highlights?.['q1Setbacks']} inlineComments={inlineComments?.['q1Setbacks']} onChange={v => onChange('q1Setbacks', v)} onHighlightsChange={h => onHighlightsChange?.('q1Setbacks', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q1Setbacks', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q1Setbacks`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
-            <EditableField label="Federal Department Notification / Authorization" value={data.q1FederalDept} onChange={v => onChange('q1FederalDept', v)} />
+            <BulletPointEditor label="Setbacks and Timing Restrictions Maintained (ie: Species at risk or migratory bird setbacks)" fieldId={`${sectionKey}.q1Setbacks`} value={data.q1Setbacks} highlights={highlights?.['q1Setbacks']} inlineComments={inlineComments?.['q1Setbacks']} onChange={v => onChange('q1Setbacks', v)} onHighlightsChange={h => onHighlightsChange?.('q1Setbacks', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q1Setbacks', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q1Setbacks`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+            <EditableField label="Federal Department Notification and Authorization" placeholder="ie: Dept of Fisheries and Oceans" value={data.q1FederalDept} onChange={v => onChange('q1FederalDept', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q1Comments`} value={data.q1Comments} highlights={highlights?.['q1Comments']} inlineComments={inlineComments?.['q1Comments']} onChange={v => onChange('q1Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q1Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q1Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q1Comments`, a)} hoveredCommentId={hoveredCommentId} rows={3} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q2" label="Was there a First Nation liaison present during construction?">
-            <SelectField label="FN Liaison Present" options={YES_NO_NA} value={data.q2FnLiaison} onChange={v => onChange('q2FnLiaison', v)} />
-            <EditableField label="Liaison Name" value={data.q2LiaisonName} onChange={v => onChange('q2LiaisonName', v)} />
-            <BulletPointEditor label="Cultural / Heritage Sites Identified" fieldId={`${sectionKey}.q2CulturalSites`} value={data.q2CulturalSites} highlights={highlights?.['q2CulturalSites']} inlineComments={inlineComments?.['q2CulturalSites']} onChange={v => onChange('q2CulturalSites', v)} onHighlightsChange={h => onHighlightsChange?.('q2CulturalSites', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q2CulturalSites', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q2CulturalSites`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="2" label="First Nations Liaison / Cultural Sites">
+            <EditableField label="First Nations liaison/monitor Name" value={data.q2LiaisonName} onChange={v => onChange('q2LiaisonName', v)} />
+            <SelectField label="Cultural sites identified" options={['Yes', 'No']} value={data.q2CulturalSites} onChange={v => onChange('q2CulturalSites', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q2Comments`} value={data.q2Comments} highlights={highlights?.['q2Comments']} inlineComments={inlineComments?.['q2Comments']} onChange={v => onChange('q2Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q2Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q2Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q2Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q3" label="Was a wildlife/vegetation survey completed?">
-            <SelectField label="Wildlife/Vegetation Survey" options={YES_NO_NA} value={data.q3WildlifeSurvey} onChange={v => onChange('q3WildlifeSurvey', v)} />
+        <QuestionBlock num="3" label="Wildlife/Vegetation Survey">
+            <SelectField label="Wildlife/Vegetation survey completed" options={['Yes', 'No']} value={data.q3WildlifeSurvey} onChange={v => onChange('q3WildlifeSurvey', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q3Comments`} value={data.q3Comments} highlights={highlights?.['q3Comments']} inlineComments={inlineComments?.['q3Comments']} onChange={v => onChange('q3Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q3Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q3Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q3Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q4" label="Were any additional mitigation measures required?">
-            <SelectField label="Additional Mitigation Required" options={YES_NO_NA} value={data.q4AdditionalMitigation} onChange={v => onChange('q4AdditionalMitigation', v)} />
+        <QuestionBlock num="4" label="Additional Mitigation">
+            <SelectField label="Additional mitigation measures required" options={['Yes', 'No']} value={data.q4AdditionalMitigation} onChange={v => onChange('q4AdditionalMitigation', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q4Comments`} value={data.q4Comments} highlights={highlights?.['q4Comments']} inlineComments={inlineComments?.['q4Comments']} onChange={v => onChange('q4Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q4Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q4Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q4Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q5" label="Were any fences altered or removed?">
-            <SelectField label="Fence Alterations" options={YES_NO_NA} value={data.q5FenceAlterations} onChange={v => onChange('q5FenceAlterations', v)} />
+        <QuestionBlock num="5" label="Fence Alterations">
+            <SelectField label="Fence Alterations" options={['Yes', 'No']} value={data.q5FenceAlterations} onChange={v => onChange('q5FenceAlterations', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q5Comments`} value={data.q5Comments} highlights={highlights?.['q5Comments']} inlineComments={inlineComments?.['q5Comments']} onChange={v => onChange('q5Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q5Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q5Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q5Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q6" label="Was water well testing conducted?">
-            <SelectField label="Water Well Testing" options={YES_NO_NA} value={data.q6WaterWellTesting} onChange={v => onChange('q6WaterWellTesting', v)} />
-            <SelectField label="Results Included" options={YES_NO_NA} value={data.q6ResultsIncluded} onChange={v => onChange('q6ResultsIncluded', v)} />
+        <QuestionBlock num="6" label="Water Well Testing">
+            <SelectField label="Water well testing" options={['Yes', 'No']} value={data.q6WaterWellTesting} onChange={v => onChange('q6WaterWellTesting', v)} />
+            <SelectField label="Results included" options={['Yes', 'No']} value={data.q6ResultsIncluded} onChange={v => onChange('q6ResultsIncluded', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q6Comments`} value={data.q6Comments} highlights={highlights?.['q6Comments']} inlineComments={inlineComments?.['q6Comments']} onChange={v => onChange('q6Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q6Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q6Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q6Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q7" label="Drilling waste disposal">
-            <SelectField label="Waste Location" options={['On-site', 'Off-site']} value={data.q7WasteLocation} onChange={v => onChange('q7WasteLocation', v)} />
-            <SelectField label="Reserve Location" options={['On-Reserve', 'Off-Reserve']} value={data.q7ReserveLocation} onChange={v => onChange('q7ReserveLocation', v)} />
-            <SelectField label="Compliance with Provincial Regulations" options={YES_NO_NA} value={data.q7ComplianceWithRegs} onChange={v => onChange('q7ComplianceWithRegs', v)} />
-            <EditableField label="Mud Type" value={data.q7MudType} onChange={v => onChange('q7MudType', v)} />
-            <EditableField label="Sump Type" value={data.q7SumpType} onChange={v => onChange('q7SumpType', v)} />
-            <MultiCheckbox label="Disposal Methods" options={['Earth Pit', 'Sump', 'Remote Earth Pit', 'Landspray-While Drilling', 'Landspreading', 'Mix-Bury-Cover', 'Remote Sump', 'Other']} selected={data.q7DisposalMethods} onToggle={item => onToggleArray('q7DisposalMethods', item)} />
+        <QuestionBlock num="7" label="Drilling Waste Disposal">
+            <SelectField label="Drilling Waste Disposal" options={['On-site', 'Off-site']} value={data.q7WasteLocation} onChange={v => onChange('q7WasteLocation', v)} />
+            <SelectField label="On/Off Reserve" options={['On-Reserve', 'Off-Reserve']} value={data.q7ReserveLocation} onChange={v => onChange('q7ReserveLocation', v)} />
+            <SelectField label="Compliance with provincial regulations" options={['Yes', 'No']} value={data.q7ComplianceWithRegs} onChange={v => onChange('q7ComplianceWithRegs', v)} />
+            <SelectField label="Mud Type" options={['Gel-Chemical', 'Other']} value={data.q7MudType} onChange={v => onChange('q7MudType', v)} />
+            {data.q7MudType === 'Other' && <EditableField label="Mud Type – Explain" value={data.q7MudTypeOther || ''} onChange={v => onChange('q7MudTypeOther', v)} />}
+            <SelectField label="Sump Type" options={['Earth Pit', 'Sump', 'Remote Earth Pit', 'Other']} value={data.q7SumpType} onChange={v => onChange('q7SumpType', v)} />
+            {data.q7SumpType === 'Other' && <EditableField label="Sump Type – Explain" value={data.q7SumpTypeOther || ''} onChange={v => onChange('q7SumpTypeOther', v)} />}
+            <MultiCheckbox label="Disposal Method" options={['Landspray-While Drilling', 'Landspreading', 'Mix-Bury-Cover', 'Remote Sump', 'Other']} selected={data.q7DisposalMethods} onToggle={item => onToggleArray('q7DisposalMethods', item)} />
+            {data.q7DisposalMethods.includes('Other') && <EditableField label="Disposal Method – Explain" value={data.q7DisposalOther || ''} onChange={v => onChange('q7DisposalOther', v)} />}
             <EditableField label="Remote Sump OS #" value={data.q7RemoteSumpOS} onChange={v => onChange('q7RemoteSumpOS', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q7Comments`} value={data.q7Comments} highlights={highlights?.['q7Comments']} inlineComments={inlineComments?.['q7Comments']} onChange={v => onChange('q7Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q7Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q7Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q7Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q8" label="Was landspraying conducted on reserve?">
+        <QuestionBlock num="8" label="Landspray on Reserve">
             <SelectField label="Landspray on Reserve" options={YES_NO_NA} value={data.q8LandsprayOnReserve} onChange={v => onChange('q8LandsprayOnReserve', v)} />
             <SelectField label="Report Attached" options={YES_NO_NA} value={data.q8ReportAttached} onChange={v => onChange('q8ReportAttached', v)} />
             <SelectField label="Meets Criteria" options={YES_NO_NA} value={data.q8MeetsCriteria} onChange={v => onChange('q8MeetsCriteria', v)} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q9" label="Timber management and salvage">
-            <MultiCheckbox label="Timber Methods" options={['Rollback', 'Burning', 'Distribution of salvage', 'Salvage or cut', 'Rolled back of leaning/scarred trees', 'Mulched', 'Other']} selected={data.q9TimberMethods} onToggle={item => onToggleArray('q9TimberMethods', item)} />
-            <SelectField label="Notification of First Nation" options={YES_NO_NA} value={data.q9FnNotification} onChange={v => onChange('q9FnNotification', v)} />
+        <QuestionBlock num="9" label="Timber Management">
+            <MultiCheckbox label="Timber Management" options={['N/A', 'Rollback', 'Burning', 'Distribution of salvage', 'Salvage or cut', 'Rolled back of leaning/scarred trees', 'Mulched', 'Other']} selected={data.q9TimberMethods} onToggle={item => onToggleArray('q9TimberMethods', item)} />
+            {data.q9TimberMethods.includes('Other') && <EditableField label="Timber Management – Explain" value={data.q9TimberOther || ''} onChange={v => onChange('q9TimberOther', v)} />}
+            <SelectField label="Notification of FN" options={YES_NO_NA} value={data.q9FnNotification} onChange={v => onChange('q9FnNotification', v)} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q10" label="Progressive reclamation / interim clean-up">
-            <SelectField label="Progressive Reclamation" options={YES_NO_NA} value={data.q10ProgressiveReclamation} onChange={v => onChange('q10ProgressiveReclamation', v)} />
-            <SelectField label="Slopes Contoured to Surrounding Area" options={YES_NO_NA} value={data.q10SlopesContoured} onChange={v => onChange('q10SlopesContoured', v)} />
-            <SelectField label="Soils Re-spread over Non-Use Portion of Lease" options={YES_NO_NA} value={data.q10SoilsRespread} onChange={v => onChange('q10SoilsRespread', v)} />
-            <EditableField label="Method of Vegetation Establishment" value={data.q10VegetationMethod} onChange={v => onChange('q10VegetationMethod', v)} />
-            <SelectField label="Certified Seed Analysis Obtained" options={YES_NO_NA} value={data.q10CertifiedSeed} onChange={v => onChange('q10CertifiedSeed', v)} />
-            <RadioGroup label="Vegetation Establishment" options={QUALITY_SCALE} value={data.q10VegetationEstablishment} onChange={v => onChange('q10VegetationEstablishment', v)} />
+        <QuestionBlock num="10" label="Progressive Reclamation/Interim Clean-up">
+            <SelectField label="Progressive Reclamation/Interim Clean-up" options={['Yes', 'No']} value={data.q10ProgressiveReclamation} onChange={v => onChange('q10ProgressiveReclamation', v)} />
+            <SelectField label="Slopes Contoured to surrounding area" options={['Yes', 'No']} value={data.q10SlopesContoured} onChange={v => onChange('q10SlopesContoured', v)} />
+            <SelectField label="Soils re-spread over non-use portion of Lease" options={['Yes', 'No']} value={data.q10SoilsRespread} onChange={v => onChange('q10SoilsRespread', v)} />
+            <SelectField label="Method of vegetation establishment" options={['Natural regenerations', 'Re-seeded with approved Native mix', 'Re-seeded with certified agronomic mix', 'Other']} value={data.q10VegetationMethod} onChange={v => onChange('q10VegetationMethod', v)} />
+            {data.q10VegetationMethod === 'Other' && <EditableField label="Method – Explain" value={data.q10VegetationMethodOther || ''} onChange={v => onChange('q10VegetationMethodOther', v)} />}
+            <SelectField label="Certified Seed analysis obtained" options={['Yes', 'No']} value={data.q10CertifiedSeed} onChange={v => onChange('q10CertifiedSeed', v)} />
+            <RadioGroup label="Vegetation establishment" options={['Excellent', 'Good', 'Fair', 'Poor']} value={data.q10VegetationEstablishment} onChange={v => onChange('q10VegetationEstablishment', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q10Comments`} value={data.q10Comments} highlights={highlights?.['q10Comments']} inlineComments={inlineComments?.['q10Comments']} onChange={v => onChange('q10Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q10Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q10Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q10Comments`, a)} hoveredCommentId={hoveredCommentId} rows={3} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q11" label="Construction-related equipment, materials and waste removed; site generally cleaned up">
-            <SelectField label="Construction Cleanup Complete" options={YES_NO_NA} value={data.q11ConstructionCleanup} onChange={v => onChange('q11ConstructionCleanup', v)} />
+        <QuestionBlock num="11" label="Construction Clean-up">
+            <SelectField label="Construction related equipment, materials, and waste removed and site generally cleaned up" options={YES_NO_NA} value={data.q11ConstructionCleanup} onChange={v => onChange('q11ConstructionCleanup', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q11Comments`} value={data.q11Comments} highlights={highlights?.['q11Comments']} inlineComments={inlineComments?.['q11Comments']} onChange={v => onChange('q11Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q11Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q11Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q11Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
     </Section>
@@ -420,27 +425,27 @@ interface SectionBProps {
 }
 
 export const IogcSectionBPanel: React.FC<SectionBProps> = ({ data, onChange, onToggleArray, highlights, inlineComments, onHighlightsChange, onInlineCommentsChange, onAnchorPositionsChange, hoveredCommentId, sectionKey = 'b' }) => (
-    <Section title="Section B: Vegetation Monitoring and Management">
-        <QuestionBlock num="Q12" label="Weed species identified on site">
+    <Section title="B – Vegetation Monitoring and Management">
+        <QuestionBlock num="12" label="Weed List">
             <BulletPointEditor label="Weed List" fieldId={`${sectionKey}.q12WeedList`} value={data.q12WeedList} highlights={highlights?.['q12WeedList']} inlineComments={inlineComments?.['q12WeedList']} onChange={v => onChange('q12WeedList', v)} onHighlightsChange={h => onHighlightsChange?.('q12WeedList', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q12WeedList', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q12WeedList`, a)} hoveredCommentId={hoveredCommentId} rows={3} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q12Comments`} value={data.q12Comments} highlights={highlights?.['q12Comments']} inlineComments={inlineComments?.['q12Comments']} onChange={v => onChange('q12Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q12Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q12Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q12Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q13" label="What is the general status of vegetation?">
+        <QuestionBlock num="13" label="Vegetation Status">
             <RadioGroup label="Vegetation Status" options={QUALITY_SCALE} value={data.q13VegetationStatus} onChange={v => onChange('q13VegetationStatus', v)} />
-            <SelectField label="Stressed Vegetation On-Site or Off-Site" options={YES_NO_NA} value={data.q13StressedVegetation} onChange={v => onChange('q13StressedVegetation', v)} />
-            <SelectField label="Bare Spots On-Site or Off-Site" options={YES_NO_NA} value={data.q13BareSpots} onChange={v => onChange('q13BareSpots', v)} />
+            <SelectField label="Stressed vegetation on-site or off-site" options={YES_NO_NA} value={data.q13StressedVegetation} onChange={v => onChange('q13StressedVegetation', v)} />
+            <SelectField label="Bare spots on-site or off-site" options={YES_NO_NA} value={data.q13BareSpots} onChange={v => onChange('q13BareSpots', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q13Comments`} value={data.q13Comments} highlights={highlights?.['q13Comments']} inlineComments={inlineComments?.['q13Comments']} onChange={v => onChange('q13Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q13Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q13Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q13Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q14" label="Weed monitoring and control plan">
-            <SelectField label="Weed Monitoring Plan in Place" options={YES_NO_NA} value={data.q14WeedMonitoringPlan} onChange={v => onChange('q14WeedMonitoringPlan', v)} />
-            <MultiCheckbox label="Weed Control Strategies (select all that apply)" options={WEED_CONTROL_STRATEGIES} selected={data.q14WeedControlOptions || []} onToggle={item => onToggleArray('q14WeedControlOptions', item)} />
-            {(data.q14WeedControlOptions || []).includes('Other') && (
-                <BulletPointEditor label="Other – explain" fieldId={`${sectionKey}.q14WeedControlStrategies`} value={data.q14WeedControlStrategies} highlights={highlights?.['q14WeedControlStrategies']} inlineComments={inlineComments?.['q14WeedControlStrategies']} onChange={v => onChange('q14WeedControlStrategies', v)} onHighlightsChange={h => onHighlightsChange?.('q14WeedControlStrategies', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q14WeedControlStrategies', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q14WeedControlStrategies`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="14" label="Weed Monitoring Plan">
+            <SelectField label="Weed Monitoring Plan" options={YES_NO_NA} value={data.q14WeedMonitoringPlan} onChange={v => onChange('q14WeedMonitoringPlan', v)} />
+            <MultiCheckbox label="Weed control strategies (tick any, and/or describe below)" options={WEED_CONTROL_STRATEGIES} selected={data.q14WeedControlOptions || []} onToggle={item => onToggleArray('q14WeedControlOptions', item)} />
+            {(
+                <BulletPointEditor label="Weed control strategies (as written in the report)" fieldId={`${sectionKey}.q14WeedControlStrategies`} value={data.q14WeedControlStrategies} highlights={highlights?.['q14WeedControlStrategies']} inlineComments={inlineComments?.['q14WeedControlStrategies']} onChange={v => onChange('q14WeedControlStrategies', v)} onHighlightsChange={h => onHighlightsChange?.('q14WeedControlStrategies', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q14WeedControlStrategies', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q14WeedControlStrategies`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             )}
-            <SelectField label="Ongoing Inspections for Weed Species" options={YES_NO_NA} value={data.q14OngoingInspections} onChange={v => onChange('q14OngoingInspections', v)} />
-            <SelectField label="Compliant with Provincial Regulations" options={YES_NO_NA} value={data.q14CompliantWithRegs} onChange={v => onChange('q14CompliantWithRegs', v)} />
+            <SelectField label="Ongoing inspections for weed species" options={YES_NO_NA} value={data.q14OngoingInspections} onChange={v => onChange('q14OngoingInspections', v)} />
+            <SelectField label="Compliant with provincial regulations" options={YES_NO_NA} value={data.q14CompliantWithRegs} onChange={v => onChange('q14CompliantWithRegs', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q14Comments`} value={data.q14Comments} highlights={highlights?.['q14Comments']} inlineComments={inlineComments?.['q14Comments']} onChange={v => onChange('q14Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q14Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q14Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q14Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
     </Section>
@@ -461,81 +466,83 @@ interface SectionCProps {
 }
 
 export const IogcSectionCPanel: React.FC<SectionCProps> = ({ data, onChange, highlights, inlineComments, onHighlightsChange, onInlineCommentsChange, onAnchorPositionsChange, hoveredCommentId, sectionKey = 'c' }) => (
-    <Section title="Section C: General Housekeeping and Maintenance">
-        <QuestionBlock num="Q15" label="Is the well/facility active, suspended, or abandoned?">
-            <SelectField label="Activity Status" options={SITE_STATUS_OPTIONS} value={data.q15Activity} onChange={v => onChange('q15Activity', v)} note="Auto-populated from cover sheet site status" />
+    <Section title="C – General Housekeeping">
+        <SubHeading title="General" />
+        <QuestionBlock num="15" label="Activity">
+            <SelectField label="Activity" options={SITE_STATUS_OPTIONS} value={data.q15Activity} onChange={v => onChange('q15Activity', v)} note="Auto-populated from cover sheet site status" />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q15Comments`} value={data.q15Comments} highlights={highlights?.['q15Comments']} inlineComments={inlineComments?.['q15Comments']} onChange={v => onChange('q15Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q15Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q15Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q15Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q16" label="Land use and access road conditions">
-            <BulletPointEditor label="Land Use" fieldId={`${sectionKey}.q16Landuse`} value={data.q16Landuse} highlights={highlights?.['q16Landuse']} inlineComments={inlineComments?.['q16Landuse']} onChange={v => onChange('q16Landuse', v)} onHighlightsChange={h => onHighlightsChange?.('q16Landuse', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q16Landuse', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q16Landuse`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
-            <BulletPointEditor label="Access Road Conditions" fieldId={`${sectionKey}.q16AccessRoadConditions`} value={data.q16AccessRoadConditions} highlights={highlights?.['q16AccessRoadConditions']} inlineComments={inlineComments?.['q16AccessRoadConditions']} onChange={v => onChange('q16AccessRoadConditions', v)} onHighlightsChange={h => onHighlightsChange?.('q16AccessRoadConditions', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q16AccessRoadConditions', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q16AccessRoadConditions`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="16" label="Landuse">
+            <BulletPointEditor label="Landuse" fieldId={`${sectionKey}.q16Landuse`} value={data.q16Landuse} highlights={highlights?.['q16Landuse']} inlineComments={inlineComments?.['q16Landuse']} onChange={v => onChange('q16Landuse', v)} onHighlightsChange={h => onHighlightsChange?.('q16Landuse', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q16Landuse', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q16Landuse`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q16Comments`} value={data.q16Comments} highlights={highlights?.['q16Comments']} inlineComments={inlineComments?.['q16Comments']} onChange={v => onChange('q16Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q16Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q16Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q16Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+            <BulletPointEditor label="Access Road Conditions" fieldId={`${sectionKey}.q16AccessRoadConditions`} value={data.q16AccessRoadConditions} highlights={highlights?.['q16AccessRoadConditions']} inlineComments={inlineComments?.['q16AccessRoadConditions']} onChange={v => onChange('q16AccessRoadConditions', v)} onHighlightsChange={h => onHighlightsChange?.('q16AccessRoadConditions', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q16AccessRoadConditions', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q16AccessRoadConditions`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q17" label="Topography — low spots, slumping, and rutting">
-            <SelectField label="Low Spots / Slumping" options={YES_NO_NA} value={data.q17LowSpotsSlumping} onChange={v => onChange('q17LowSpotsSlumping', v)} />
+        <QuestionBlock num="17" label="Low Spots / Rutting / Accessibility">
+            <SelectField label="Low spots/slumping" options={YES_NO_NA} value={data.q17LowSpotsSlumping} onChange={v => onChange('q17LowSpotsSlumping', v)} />
             <SelectField label="Rutting" options={YES_NO_NA} value={data.q17Rutting} onChange={v => onChange('q17Rutting', v)} />
-            <EditableField label="Lease Accessibility" value={data.q17LeaseAccessibility} onChange={v => onChange('q17LeaseAccessibility', v)} />
+            <EditableField label="Lease accessibility" value={data.q17LeaseAccessibility} onChange={v => onChange('q17LeaseAccessibility', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q17Comments`} value={data.q17Comments} highlights={highlights?.['q17Comments']} inlineComments={inlineComments?.['q17Comments']} onChange={v => onChange('q17Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q17Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q17Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q17Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q18" label="Traffic on lease access">
-            <BulletPointEditor label="Traffic Description" fieldId={`${sectionKey}.q18Traffic`} value={data.q18Traffic} highlights={highlights?.['q18Traffic']} inlineComments={inlineComments?.['q18Traffic']} onChange={v => onChange('q18Traffic', v)} onHighlightsChange={h => onHighlightsChange?.('q18Traffic', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q18Traffic', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q18Traffic`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="18" label="Traffic">
+            <BulletPointEditor label="Traffic" fieldId={`${sectionKey}.q18Traffic`} value={data.q18Traffic} highlights={highlights?.['q18Traffic']} inlineComments={inlineComments?.['q18Traffic']} onChange={v => onChange('q18Traffic', v)} onHighlightsChange={h => onHighlightsChange?.('q18Traffic', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q18Traffic', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q18Traffic`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q18Comments`} value={data.q18Comments} highlights={highlights?.['q18Comments']} inlineComments={inlineComments?.['q18Comments']} onChange={v => onChange('q18Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q18Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q18Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q18Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q19" label="Lease berm condition">
-            <RadioGroup label="Berm Condition" options={QUALITY_SCALE} value={data.q19LeaseBermCondition} onChange={v => onChange('q19LeaseBermCondition', v)} />
+        <QuestionBlock num="19" label="Lease Berm Condition">
+            <RadioGroup label="Lease Berm Condition" options={QUALITY_SCALE} value={data.q19LeaseBermCondition} onChange={v => onChange('q19LeaseBermCondition', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q19Comments`} value={data.q19Comments} highlights={highlights?.['q19Comments']} inlineComments={inlineComments?.['q19Comments']} onChange={v => onChange('q19Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q19Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q19Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q19Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q20" label="Flare stack condition">
-            <BulletPointEditor label="Flare Stack Description" fieldId={`${sectionKey}.q20FlareStack`} value={data.q20FlareStack} highlights={highlights?.['q20FlareStack']} inlineComments={inlineComments?.['q20FlareStack']} onChange={v => onChange('q20FlareStack', v)} onHighlightsChange={h => onHighlightsChange?.('q20FlareStack', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q20FlareStack', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q20FlareStack`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="20" label="Flare Stack">
+            <BulletPointEditor label="Flare Stack" fieldId={`${sectionKey}.q20FlareStack`} value={data.q20FlareStack} highlights={highlights?.['q20FlareStack']} inlineComments={inlineComments?.['q20FlareStack']} onChange={v => onChange('q20FlareStack', v)} onHighlightsChange={h => onHighlightsChange?.('q20FlareStack', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q20FlareStack', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q20FlareStack`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q20Comments`} value={data.q20Comments} highlights={highlights?.['q20Comments']} inlineComments={inlineComments?.['q20Comments']} onChange={v => onChange('q20Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q20Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q20Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q20Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q21" label="Odour detection">
-            <SelectField label="Odour Detected" options={YES_NO_NA} value={data.q21OdourDetection} onChange={v => onChange('q21OdourDetection', v)} />
+        <QuestionBlock num="21" label="Odour Detection">
+            <SelectField label="Odour Detection" options={YES_NO_NA} value={data.q21OdourDetection} onChange={v => onChange('q21OdourDetection', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q21Comments`} value={data.q21Comments} highlights={highlights?.['q21Comments']} inlineComments={inlineComments?.['q21Comments']} onChange={v => onChange('q21Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q21Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q21Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q21Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q22" label="Unused equipment, supplies, and felled trees removed">
-            <SelectField label="Unused Equipment Removed" options={YES_NO_NA} value={data.q22UnusedEquipmentRemoved} onChange={v => onChange('q22UnusedEquipmentRemoved', v)} />
-            <SelectField label="Felled Trees / Log Decks Removed" options={YES_NO_NA} value={data.q22FelledTreesRemoved} onChange={v => onChange('q22FelledTreesRemoved', v)} />
+        <QuestionBlock num="22" label="Unused Equipment / Felled Trees">
+            <SelectField label="Unused equipment, supplies removed" options={YES_NO_NA} value={data.q22UnusedEquipmentRemoved} onChange={v => onChange('q22UnusedEquipmentRemoved', v)} />
+            <SelectField label="Felled trees/log decks removed" options={YES_NO_NA} value={data.q22FelledTreesRemoved} onChange={v => onChange('q22FelledTreesRemoved', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q22Comments`} value={data.q22Comments} highlights={highlights?.['q22Comments']} inlineComments={inlineComments?.['q22Comments']} onChange={v => onChange('q22Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q22Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q22Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q22Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q23" label="Garbage and debris disposal and/or control">
-            <RadioGroup label="Garbage / Debris Condition" options={QUALITY_SCALE} value={data.q23GarbageDebris} onChange={v => onChange('q23GarbageDebris', v)} />
+        <QuestionBlock num="23" label="Garbage/Debris">
+            <RadioGroup label="Garbage/Debris Disposal and/or Control" options={QUALITY_SCALE} value={data.q23GarbageDebris} onChange={v => onChange('q23GarbageDebris', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q23Comments`} value={data.q23Comments} highlights={highlights?.['q23Comments']} inlineComments={inlineComments?.['q23Comments']} onChange={v => onChange('q23Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q23Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q23Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q23Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q24" label="Reported complaints">
-            <SelectField label="Complaints Reported" options={YES_NO_NA} value={data.q24ReportedComplaints} onChange={v => onChange('q24ReportedComplaints', v)} />
-            {data.q24ReportedComplaints === 'Yes' && (
-                <BulletPointEditor label="Investigated and Follow-Up Actions" fieldId={`${sectionKey}.q24Investigated`} value={data.q24Investigated} highlights={highlights?.['q24Investigated']} inlineComments={inlineComments?.['q24Investigated']} onChange={v => onChange('q24Investigated', v)} onHighlightsChange={h => onHighlightsChange?.('q24Investigated', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q24Investigated', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q24Investigated`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="24" label="Reported Complaints">
+            <SelectField label="Reported complaints" options={YES_NO_NA} value={data.q24ReportedComplaints} onChange={v => onChange('q24ReportedComplaints', v)} />
+            {(
+                <BulletPointEditor label="Investigated and follow-up actions" fieldId={`${sectionKey}.q24Investigated`} value={data.q24Investigated} highlights={highlights?.['q24Investigated']} inlineComments={inlineComments?.['q24Investigated']} onChange={v => onChange('q24Investigated', v)} onHighlightsChange={h => onHighlightsChange?.('q24Investigated', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q24Investigated', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q24Investigated`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             )}
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q24Comments`} value={data.q24Comments} highlights={highlights?.['q24Comments']} inlineComments={inlineComments?.['q24Comments']} onChange={v => onChange('q24Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q24Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q24Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q24Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q25" label="Drainage">
-            <RadioGroup label="Drainage Condition" options={QUALITY_SCALE} value={data.q25Drainage} onChange={v => onChange('q25Drainage', v)} />
-            <SelectField label="Ponding On-Site" options={YES_NO_NA} value={data.q25Ponding} onChange={v => onChange('q25Ponding', v)} />
-            <SelectField label="Aquatic Vegetation Present On-Site" options={YES_NO_NA} value={data.q25AquaticVegetation} onChange={v => onChange('q25AquaticVegetation', v)} />
+        <SubHeading title="Topography/Surface Drainage" />
+        <QuestionBlock num="25" label="Drainage">
+            <RadioGroup label="Drainage" options={QUALITY_SCALE} value={data.q25Drainage} onChange={v => onChange('q25Drainage', v)} />
+            <SelectField label="Ponding on-site" options={YES_NO_NA} value={data.q25Ponding} onChange={v => onChange('q25Ponding', v)} />
+            <SelectField label="Aquatic vegetation present on-site" options={YES_NO_NA} value={data.q25AquaticVegetation} onChange={v => onChange('q25AquaticVegetation', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q25Comments`} value={data.q25Comments} highlights={highlights?.['q25Comments']} inlineComments={inlineComments?.['q25Comments']} onChange={v => onChange('q25Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q25Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q25Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q25Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q26" label="Pump-off of excess water">
-            <BulletPointEditor label="Pump-Off Description" fieldId={`${sectionKey}.q26PumpOff`} value={data.q26PumpOff} highlights={highlights?.['q26PumpOff']} inlineComments={inlineComments?.['q26PumpOff']} onChange={v => onChange('q26PumpOff', v)} onHighlightsChange={h => onHighlightsChange?.('q26PumpOff', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q26PumpOff', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q26PumpOff`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="26" label="Pump-off / Erosion">
+            <BulletPointEditor label="Pump-off of Excess Water" fieldId={`${sectionKey}.q26PumpOff`} value={data.q26PumpOff} highlights={highlights?.['q26PumpOff']} inlineComments={inlineComments?.['q26PumpOff']} onChange={v => onChange('q26PumpOff', v)} onHighlightsChange={h => onHighlightsChange?.('q26PumpOff', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q26PumpOff', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q26PumpOff`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             <EditableField label="Frequency" value={data.q26Frequency} onChange={v => onChange('q26Frequency', v)} />
-            <SelectField label="Erosion Present" options={YES_NO_NA} value={data.q26Erosion} onChange={v => onChange('q26Erosion', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q26Comments`} value={data.q26Comments} highlights={highlights?.['q26Comments']} inlineComments={inlineComments?.['q26Comments']} onChange={v => onChange('q26Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q26Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q26Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q26Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+            <SelectField label="Erosion" options={YES_NO_NA} value={data.q26Erosion} onChange={v => onChange('q26Erosion', v)} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q27" label="Erosion control measures">
+        <QuestionBlock num="27" label="Effectiveness of Erosion Control">
             <SelectField
-                label="Effectiveness of Erosion Control"
+                label="Effectiveness of erosion control"
                 options={EROSION_EFFECTIVENESS}
                 value={data.q27ErosionControl}
                 onChange={v => onChange('q27ErosionControl', v)}
@@ -544,22 +551,23 @@ export const IogcSectionCPanel: React.FC<SectionCProps> = ({ data, onChange, hig
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q27Comments`} value={data.q27Comments} highlights={highlights?.['q27Comments']} inlineComments={inlineComments?.['q27Comments']} onChange={v => onChange('q27Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q27Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q27Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q27Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q28" label="Waterbodies in proximity">
-            <SelectField label="Waterbodies Present" options={YES_NO_NA} value={data.q28Waterbodies} onChange={v => onChange('q28Waterbodies', v)} />
-            {data.q28Waterbodies === 'Yes' && (
+        <SubHeading title="Water Features/Waterbodies" />
+        <QuestionBlock num="28" label="Waterbodies">
+            <SelectField label="Waterbodies" options={YES_NO_NA} value={data.q28Waterbodies} onChange={v => onChange('q28Waterbodies', v)} />
+            {(
                 <>
-                    <EditableField label="Distance from Boundary of Lease" value={data.q28Distance} onChange={v => onChange('q28Distance', v)} />
-                    <EditableField label="Approximate Area" value={data.q28Area} onChange={v => onChange('q28Area', v)} />
-                    <EditableField label="Buffer Present" value={data.q28Buffer} onChange={v => onChange('q28Buffer', v)} />
-                    <BulletPointEditor label="Mitigation Measures" fieldId={`${sectionKey}.q28Mitigation`} value={data.q28Mitigation} highlights={highlights?.['q28Mitigation']} inlineComments={inlineComments?.['q28Mitigation']} onChange={v => onChange('q28Mitigation', v)} onHighlightsChange={h => onHighlightsChange?.('q28Mitigation', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q28Mitigation', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q28Mitigation`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+                    <EditableField label="Distance from boundary of lease" value={data.q28Distance} onChange={v => onChange('q28Distance', v)} />
+                    <EditableField label="Approximate area" value={data.q28Area} onChange={v => onChange('q28Area', v)} />
+                    <EditableField label="Buffer present" value={data.q28Buffer} onChange={v => onChange('q28Buffer', v)} />
+                    <BulletPointEditor label="Mitigation" fieldId={`${sectionKey}.q28Mitigation`} value={data.q28Mitigation} highlights={highlights?.['q28Mitigation']} inlineComments={inlineComments?.['q28Mitigation']} onChange={v => onChange('q28Mitigation', v)} onHighlightsChange={h => onHighlightsChange?.('q28Mitigation', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q28Mitigation', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q28Mitigation`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
                 </>
             )}
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q28Comments`} value={data.q28Comments} highlights={highlights?.['q28Comments']} inlineComments={inlineComments?.['q28Comments']} onChange={v => onChange('q28Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q28Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q28Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q28Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q29" label="Permits and authorization">
-            <BulletPointEditor label="Permits / Authorization Description" fieldId={`${sectionKey}.q29PermitsAuthorization`} value={data.q29PermitsAuthorization} highlights={highlights?.['q29PermitsAuthorization']} inlineComments={inlineComments?.['q29PermitsAuthorization']} onChange={v => onChange('q29PermitsAuthorization', v)} onHighlightsChange={h => onHighlightsChange?.('q29PermitsAuthorization', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q29PermitsAuthorization', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q29PermitsAuthorization`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
-            <SelectField label="Any Ongoing Permits or Authorizations Required" options={YES_NO_NA} value={data.q29OngoingPermits} onChange={v => onChange('q29OngoingPermits', v)} />
+        <QuestionBlock num="29" label="Permits/Authorization">
+            <BulletPointEditor label="Permits/Authorization" fieldId={`${sectionKey}.q29PermitsAuthorization`} value={data.q29PermitsAuthorization} highlights={highlights?.['q29PermitsAuthorization']} inlineComments={inlineComments?.['q29PermitsAuthorization']} onChange={v => onChange('q29PermitsAuthorization', v)} onHighlightsChange={h => onHighlightsChange?.('q29PermitsAuthorization', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q29PermitsAuthorization', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q29PermitsAuthorization`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+            <SelectField label="Any ongoing permits or authorizations received" options={YES_NO_NA} value={data.q29OngoingPermits} onChange={v => onChange('q29OngoingPermits', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q29Comments`} value={data.q29Comments} highlights={highlights?.['q29Comments']} inlineComments={inlineComments?.['q29Comments']} onChange={v => onChange('q29Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q29Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q29Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q29Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
     </Section>
@@ -580,12 +588,13 @@ interface SectionDProps {
 }
 
 export const IogcSectionDPanel: React.FC<SectionDProps> = ({ data, onChange, highlights, inlineComments, onHighlightsChange, onInlineCommentsChange, onAnchorPositionsChange, hoveredCommentId, sectionKey = 'd' }) => (
-    <Section title="Section D: Environmental Protection and Safety">
-        <QuestionBlock num="Q30" label="Signage">
-            <RadioGroup label="Signage Compliance" options={COMPLIANCE_SCALE} value={data.q30Signage} onChange={v => onChange('q30Signage', v)} />
+    <Section title="D – Environmental Protection and Safety">
+        <SubHeading title="Lease Access and Security" />
+        <QuestionBlock num="30" label="Signage">
+            <RadioGroup label="Signage" options={['Compliant', 'Non-compliant', 'N/A']} value={data.q30Signage} onChange={v => onChange('q30Signage', v)} />
             <SelectField label="Visible" options={YES_NO_NA} value={data.q30Visible} onChange={v => onChange('q30Visible', v)} />
             <SelectField label="Legible" options={YES_NO_NA} value={data.q30Legible} onChange={v => onChange('q30Legible', v)} />
-            <SelectField label="1-800 / 24-Hour # Posted" options={YES_NO_NA} value={data.q30Hotline} onChange={v => onChange('q30Hotline', v)} />
+            <SelectField label="1-800 #/24 Hour #" options={YES_NO_NA} value={data.q30Hotline} onChange={v => onChange('q30Hotline', v)} />
             {data.q30Signage === 'Not in compliance – explain below' && (
                 <BulletPointEditor label="Explain non-compliance" fieldId={`${sectionKey}.q30Comments`} value={data.q30Comments} highlights={highlights?.['q30Comments']} inlineComments={inlineComments?.['q30Comments']} onChange={v => onChange('q30Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q30Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q30Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q30Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             )}
@@ -594,73 +603,76 @@ export const IogcSectionDPanel: React.FC<SectionDProps> = ({ data, onChange, hig
             )}
         </QuestionBlock>
 
-        <QuestionBlock num="Q31" label="Fencing">
-            <SelectField label="Fencing Present" options={YES_NO_NA} value={data.q31Fencing} onChange={v => onChange('q31Fencing', v)} />
-            <EditableField label="Human Restriction" value={data.q31HumanRestriction} onChange={v => onChange('q31HumanRestriction', v)} />
-            <EditableField label="Livestock Restriction" value={data.q31LivestockRestriction} onChange={v => onChange('q31LivestockRestriction', v)} />
-            <SelectField label="Properly Maintained" options={YES_NO_NA} value={data.q31Maintained} onChange={v => onChange('q31Maintained', v)} />
-            <EditableField label="Condition of Texas Gate" value={data.q31TexasGateCondition} onChange={v => onChange('q31TexasGateCondition', v)} />
+        <QuestionBlock num="31" label="Lease/Access Road Fencing">
+            <SelectField label="Lease/Access Road Fencing" options={YES_NO_NA} value={data.q31Fencing} onChange={v => onChange('q31Fencing', v)} />
+            <EditableField label="Human restriction" value={data.q31HumanRestriction} onChange={v => onChange('q31HumanRestriction', v)} />
+            <EditableField label="Livestock restriction" value={data.q31LivestockRestriction} onChange={v => onChange('q31LivestockRestriction', v)} />
+            <SelectField label="Properly maintained" options={YES_NO_NA} value={data.q31Maintained} onChange={v => onChange('q31Maintained', v)} />
+            <EditableField label="Condition of Texas gate" value={data.q31TexasGateCondition} onChange={v => onChange('q31TexasGateCondition', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q31Comments`} value={data.q31Comments} highlights={highlights?.['q31Comments']} inlineComments={inlineComments?.['q31Comments']} onChange={v => onChange('q31Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q31Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q31Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q31Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q32" label="Culverts">
-            <SelectField label="Culverts Present" options={YES_NO_NA} value={data.q32Culverts} onChange={v => onChange('q32Culverts', v)} />
-            <SelectField label="Properly Installed" options={YES_NO_NA} value={data.q32ProperlyInstalled} onChange={v => onChange('q32ProperlyInstalled', v)} />
-            <SelectField label="Correct Size" options={YES_NO_NA} value={data.q32CorrectSize} onChange={v => onChange('q32CorrectSize', v)} />
-            <SelectField label="Properly Maintained / Functioning" options={YES_NO_NA} value={data.q32ProperlyMaintained} onChange={v => onChange('q32ProperlyMaintained', v)} />
+        <QuestionBlock num="32" label="Culverts">
+            <SelectField label="Culverts" options={YES_NO_NA} value={data.q32Culverts} onChange={v => onChange('q32Culverts', v)} />
+            <SelectField label="Properly installed" options={YES_NO_NA} value={data.q32ProperlyInstalled} onChange={v => onChange('q32ProperlyInstalled', v)} />
+            <SelectField label="Correct size" options={YES_NO_NA} value={data.q32CorrectSize} onChange={v => onChange('q32CorrectSize', v)} />
+            <SelectField label="Properly maintained/functioning" options={YES_NO_NA} value={data.q32ProperlyMaintained} onChange={v => onChange('q32ProperlyMaintained', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q32Comments`} value={data.q32Comments} highlights={highlights?.['q32Comments']} inlineComments={inlineComments?.['q32Comments']} onChange={v => onChange('q32Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q32Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q32Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q32Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q33" label="Surface casing vent">
-            <SelectField label="Surface Casing Vent Present" options={YES_NO_NA} value={data.q33SurfaceCasingVent} onChange={v => onChange('q33SurfaceCasingVent', v)} />
-            <SelectField label="Open / Closed" options={['Open', 'Closed', 'NA']} value={data.q33OpenClosed} onChange={v => onChange('q33OpenClosed', v)} />
-            <SelectField label="Proper Above-Ground Clearance" options={YES_NO_NA} value={data.q33Clearance} onChange={v => onChange('q33Clearance', v)} />
+        <QuestionBlock num="33" label="Surface Casing Vent">
+            <SelectField label="Surface Casing Vent" options={YES_NO_NA} value={data.q33SurfaceCasingVent} onChange={v => onChange('q33SurfaceCasingVent', v)} />
+            <SelectField label="Open/Closed" options={['Open', 'Closed', 'NA']} value={data.q33OpenClosed} onChange={v => onChange('q33OpenClosed', v)} />
+            <SelectField label="Proper above ground clearance" options={YES_NO_NA} value={data.q33Clearance} onChange={v => onChange('q33Clearance', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q33Comments`} value={data.q33Comments} highlights={highlights?.['q33Comments']} inlineComments={inlineComments?.['q33Comments']} onChange={v => onChange('q33Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q33Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q33Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q33Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q34" label="Wellhead valves">
-            <BulletPointEditor label="Wellhead Valves Description" fieldId={`${sectionKey}.q34WellheadValves`} value={data.q34WellheadValves} highlights={highlights?.['q34WellheadValves']} inlineComments={inlineComments?.['q34WellheadValves']} onChange={v => onChange('q34WellheadValves', v)} onHighlightsChange={h => onHighlightsChange?.('q34WellheadValves', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q34WellheadValves', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q34WellheadValves`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
-            <SelectField label="Bull-Plugs Present on Outlets" options={YES_NO_NA} value={data.q34BullPlugs} onChange={v => onChange('q34BullPlugs', v)} />
+        <QuestionBlock num="34" label="Wellhead Valves">
+            <BulletPointEditor label="Wellhead Valves" fieldId={`${sectionKey}.q34WellheadValves`} value={data.q34WellheadValves} highlights={highlights?.['q34WellheadValves']} inlineComments={inlineComments?.['q34WellheadValves']} onChange={v => onChange('q34WellheadValves', v)} onHighlightsChange={h => onHighlightsChange?.('q34WellheadValves', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q34WellheadValves', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q34WellheadValves`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+            <SelectField label="Bull-Plugs present on outlets" options={YES_NO_NA} value={data.q34BullPlugs} onChange={v => onChange('q34BullPlugs', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q34Comments`} value={data.q34Comments} highlights={highlights?.['q34Comments']} inlineComments={inlineComments?.['q34Comments']} onChange={v => onChange('q34Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q34Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q34Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q34Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q35" label="Chemical storage">
-            <SelectField label="Chemical Storage Present" options={YES_NO_NA} value={data.q35ChemicalStorage} onChange={v => onChange('q35ChemicalStorage', v)} />
-            <SelectField label="All Drums / Tanks Properly Sealed" options={YES_NO_NA} value={data.q35Sealed} onChange={v => onChange('q35Sealed', v)} />
-            <SelectField label="WHMIS Labels Legible" options={YES_NO_NA} value={data.q35Whmis} onChange={v => onChange('q35Whmis', v)} />
-            <SelectField label="Stored According to MSDS" options={YES_NO_NA} value={data.q35Msds} onChange={v => onChange('q35Msds', v)} />
+        <SubHeading title="Chemical Storage and Containment" />
+        <QuestionBlock num="35" label="Chemicals Storage">
+            <SelectField label="Chemicals Storage" options={YES_NO_NA} value={data.q35ChemicalStorage} onChange={v => onChange('q35ChemicalStorage', v)} />
+            <SelectField label="All chemical drums/tanks properly sealed" options={YES_NO_NA} value={data.q35Sealed} onChange={v => onChange('q35Sealed', v)} />
+            <SelectField label="All chemical drums/tanks have legible WHMIS label" options={YES_NO_NA} value={data.q35Whmis} onChange={v => onChange('q35Whmis', v)} />
+            <SelectField label="Stored according to MSDS" options={YES_NO_NA} value={data.q35Msds} onChange={v => onChange('q35Msds', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q35Comments`} value={data.q35Comments} highlights={highlights?.['q35Comments']} inlineComments={inlineComments?.['q35Comments']} onChange={v => onChange('q35Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q35Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q35Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q35Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q36" label="Tanks / secondary containment">
-            <SelectField label="Tanks Present" options={YES_NO_NA} value={data.q36Tanks} onChange={v => onChange('q36Tanks', v)} />
-            <SelectField label="Tanks / Containment in Good Repair" options={YES_NO_NA} value={data.q36InGoodRepair} onChange={v => onChange('q36InGoodRepair', v)} />
+        <QuestionBlock num="36" label="Tanks/Secondary Containment">
+            <SelectField label="Tanks/Secondary Containment" options={YES_NO_NA} value={data.q36Tanks} onChange={v => onChange('q36Tanks', v)} />
+            <SelectField label="Tanks/Containment in good repair" options={YES_NO_NA} value={data.q36InGoodRepair} onChange={v => onChange('q36InGoodRepair', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q36Comments`} value={data.q36Comments} highlights={highlights?.['q36Comments']} inlineComments={inlineComments?.['q36Comments']} onChange={v => onChange('q36Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q36Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q36Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q36Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q37" label="Reportable spills">
-            <SelectField label="Reportable Spills Occurred" options={YES_NO_NA} value={data.q37ReportableSpills} onChange={v => onChange('q37ReportableSpills', v)} />
-            {data.q37ReportableSpills === 'Yes' && (
+        <SubHeading title="Spill Prevention, Response and Reporting" />
+        <QuestionBlock num="37" label="Reportable Spills">
+            <SelectField label="Reportable spills" options={YES_NO_NA} value={data.q37ReportableSpills} onChange={v => onChange('q37ReportableSpills', v)} />
+            {(
                 <>
-                    <EditableField label="Spill Date" value={data.q37SpillDate} onChange={v => onChange('q37SpillDate', v)} />
-                    <EditableField label="Substance Released" value={data.q37Substance} onChange={v => onChange('q37Substance', v)} />
-                    <EditableField label="Volume Released" value={data.q37Volume} onChange={v => onChange('q37Volume', v)} />
+                    <EditableField label="Date" value={data.q37SpillDate} onChange={v => onChange('q37SpillDate', v)} />
+                    <EditableField label="Substance released" value={data.q37Substance} onChange={v => onChange('q37Substance', v)} />
+                    <EditableField label="Volume released" value={data.q37Volume} onChange={v => onChange('q37Volume', v)} />
                     <EditableField label="First Nations and IOGC Notified" value={data.q37Notified} onChange={v => onChange('q37Notified', v)} />
                 </>
             )}
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q37Comments`} value={data.q37Comments} highlights={highlights?.['q37Comments']} inlineComments={inlineComments?.['q37Comments']} onChange={v => onChange('q37Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q37Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q37Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q37Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q38" label="Surface staining">
-            <SelectField label="Surface Staining Present" options={YES_NO_NA} value={data.q38SurfaceStaining} onChange={v => onChange('q38SurfaceStaining', v)} />
+        <QuestionBlock num="38" label="Surface Staining">
+            <SelectField label="Surface staining" options={YES_NO_NA} value={data.q38SurfaceStaining} onChange={v => onChange('q38SurfaceStaining', v)} />
             <SelectField label="On-Site" options={YES_NO_NA} value={data.q38OnSite} onChange={v => onChange('q38OnSite', v)} />
             <SelectField label="Off-Site" options={YES_NO_NA} value={data.q38OffSite} onChange={v => onChange('q38OffSite', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q38Comments`} value={data.q38Comments} highlights={highlights?.['q38Comments']} inlineComments={inlineComments?.['q38Comments']} onChange={v => onChange('q38Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q38Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q38Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q38Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q39" label="Emergency Response Plan (ERP)">
-            <RadioGroup label="ERP Compliance" options={COMPLIANCE_SCALE} value={data.q39Erp} onChange={v => onChange('q39Erp', v)} />
-            <SelectField label="ERP in Place" options={YES_NO_NA} value={data.q39ErpInPlace} onChange={v => onChange('q39ErpInPlace', v)} />
+        <SubHeading title="Emergency Response Plan (ERP) and Safety" />
+        <QuestionBlock num="39" label="Emergency Response Plan (ERP)">
+            <RadioGroup label="Emergency Response Plan (ERP)" options={['Compliant', 'Non-compliant', 'N/A']} value={data.q39Erp} onChange={v => onChange('q39Erp', v)} />
+            <SelectField label="ERP in place" options={YES_NO_NA} value={data.q39ErpInPlace} onChange={v => onChange('q39ErpInPlace', v)} />
             {data.q39Erp === 'Not in compliance – explain below' && (
                 <BulletPointEditor label="Explain non-compliance" fieldId={`${sectionKey}.q39Comments`} value={data.q39Comments} highlights={highlights?.['q39Comments']} inlineComments={inlineComments?.['q39Comments']} onChange={v => onChange('q39Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q39Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q39Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q39Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             )}
@@ -669,14 +681,14 @@ export const IogcSectionDPanel: React.FC<SectionDProps> = ({ data, onChange, hig
             )}
         </QuestionBlock>
 
-        <QuestionBlock num="Q40" label="ERP exercise last conducted (for H2S sites)">
-            <BulletPointEditor label="ERP Exercise Description" fieldId={`${sectionKey}.q40ErpExercise`} value={data.q40ErpExercise} highlights={highlights?.['q40ErpExercise']} inlineComments={inlineComments?.['q40ErpExercise']} onChange={v => onChange('q40ErpExercise', v)} onHighlightsChange={h => onHighlightsChange?.('q40ErpExercise', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q40ErpExercise', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q40ErpExercise`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
+        <QuestionBlock num="40" label="ERP Exercise">
+            <BulletPointEditor label="ERP exercise last conducted (for H2S sites)" fieldId={`${sectionKey}.q40ErpExercise`} value={data.q40ErpExercise} highlights={highlights?.['q40ErpExercise']} inlineComments={inlineComments?.['q40ErpExercise']} onChange={v => onChange('q40ErpExercise', v)} onHighlightsChange={h => onHighlightsChange?.('q40ErpExercise', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q40ErpExercise', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q40ErpExercise`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
             <EditableField label="Date" value={data.q40Date} onChange={v => onChange('q40Date', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q40Comments`} value={data.q40Comments} highlights={highlights?.['q40Comments']} inlineComments={inlineComments?.['q40Comments']} onChange={v => onChange('q40Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q40Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q40Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q40Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q41" label="Excavation hazards">
-            <SelectField label="Excavation Hazards Present" options={YES_NO_NA} value={data.q41ExcavationHazards} onChange={v => onChange('q41ExcavationHazards', v)} />
+        <QuestionBlock num="41" label="Excavation Hazards">
+            <SelectField label="Excavation Hazards" options={YES_NO_NA} value={data.q41ExcavationHazards} onChange={v => onChange('q41ExcavationHazards', v)} />
             <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q41Comments`} value={data.q41Comments} highlights={highlights?.['q41Comments']} inlineComments={inlineComments?.['q41Comments']} onChange={v => onChange('q41Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q41Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q41Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q41Comments`, a)} hoveredCommentId={hoveredCommentId} rows={2} />
         </QuestionBlock>
     </Section>
@@ -698,13 +710,13 @@ interface SectionEProps {
 }
 
 export const IogcSectionEPanel: React.FC<SectionEProps> = ({ data, onChange, errors, highlights, inlineComments, onHighlightsChange, onInlineCommentsChange, onAnchorPositionsChange, hoveredCommentId, sectionKey = 'e' }) => (
-    <Section title="Section E: Overall Summary and Compliance">
+    <Section title="E – Overall/Summary Environmental Audit">
         <p className="text-sm text-amber-600 dark:text-amber-400 font-medium bg-amber-50 dark:bg-amber-900/20 px-3 py-2 rounded">
-            Item 46 drives the cover page compliance status and summary. Complete this section last.
+            Item 46 and its comments are what the title page shows. Complete this section last.
         </p>
 
-        <QuestionBlock num="Q42" label="Are IOGC terms and conditions being met?">
-            <RadioGroup label="IOGC Terms Compliance" options={COMPLIANCE_SCALE} value={data.q42IogcTerms} onChange={v => onChange('q42IogcTerms', v)} />
+        <QuestionBlock num="42" label="IOGC Terms">
+            <RadioGroup label="IOGC Terms" options={COMPLIANCE_SCALE} value={data.q42IogcTerms} onChange={v => onChange('q42IogcTerms', v)} />
             <BulletPointEditor
                 label="Comments"
                 fieldId={`${sectionKey}.q42Comments`}
@@ -720,8 +732,8 @@ export const IogcSectionEPanel: React.FC<SectionEProps> = ({ data, onChange, err
             />
         </QuestionBlock>
 
-        <QuestionBlock num="Q43" label="Are other applicable regulations being met?">
-            <RadioGroup label="Other Regulations Compliance" options={COMPLIANCE_SCALE} value={data.q43OtherRegulations} onChange={v => onChange('q43OtherRegulations', v)} />
+        <QuestionBlock num="43" label="Other Regulations">
+            <RadioGroup label="Other Regulations" options={COMPLIANCE_SCALE} value={data.q43OtherRegulations} onChange={v => onChange('q43OtherRegulations', v)} />
             <BulletPointEditor
                 label="Comments"
                 fieldId={`${sectionKey}.q43Comments`}
@@ -737,24 +749,25 @@ export const IogcSectionEPanel: React.FC<SectionEProps> = ({ data, onChange, err
             />
         </QuestionBlock>
 
-        <QuestionBlock num="Q44" label="Summary of lease non-compliance items">
-            <BulletPointEditor label="Non-Compliance Summary" fieldId={`${sectionKey}.q44SummaryNonCompliance`} value={data.q44SummaryNonCompliance} highlights={highlights?.['q44SummaryNonCompliance']} inlineComments={inlineComments?.['q44SummaryNonCompliance']} onChange={v => onChange('q44SummaryNonCompliance', v)} onHighlightsChange={h => onHighlightsChange?.('q44SummaryNonCompliance', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q44SummaryNonCompliance', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q44SummaryNonCompliance`, a)} hoveredCommentId={hoveredCommentId} rows={4} />
+        <QuestionBlock num="44" label="Summary of lease non-compliance">
+            <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q44SummaryNonCompliance`} value={data.q44SummaryNonCompliance} highlights={highlights?.['q44SummaryNonCompliance']} inlineComments={inlineComments?.['q44SummaryNonCompliance']} onChange={v => onChange('q44SummaryNonCompliance', v)} onHighlightsChange={h => onHighlightsChange?.('q44SummaryNonCompliance', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q44SummaryNonCompliance', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q44SummaryNonCompliance`, a)} hoveredCommentId={hoveredCommentId} rows={4} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q45" label="Non-compliance follow-up actions">
-            <BulletPointEditor label="Follow-Up Actions Required" fieldId={`${sectionKey}.q45NonComplianceFollowUp`} value={data.q45NonComplianceFollowUp} highlights={highlights?.['q45NonComplianceFollowUp']} inlineComments={inlineComments?.['q45NonComplianceFollowUp']} onChange={v => onChange('q45NonComplianceFollowUp', v)} onHighlightsChange={h => onHighlightsChange?.('q45NonComplianceFollowUp', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q45NonComplianceFollowUp', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q45NonComplianceFollowUp`, a)} hoveredCommentId={hoveredCommentId} rows={4} />
+        <QuestionBlock num="45" label="Non-compliance follow-up">
+            <EditableField label="Non-compliance follow-up" value={data.q45NonComplianceFollowUp} onChange={v => onChange('q45NonComplianceFollowUp', v)} placeholder="e.g. Completed on October 22, 2024" />
+            <BulletPointEditor label="Comments" fieldId={`${sectionKey}.q45Comments`} value={data.q45Comments || ''} highlights={highlights?.['q45Comments']} inlineComments={inlineComments?.['q45Comments']} onChange={v => onChange('q45Comments', v)} onHighlightsChange={h => onHighlightsChange?.('q45Comments', h)} onInlineCommentsChange={c => onInlineCommentsChange?.('q45Comments', c)} onAnchorPositionsChange={a => onAnchorPositionsChange?.(`${sectionKey}.q45Comments`, a)} hoveredCommentId={hoveredCommentId} rows={4} />
         </QuestionBlock>
 
-        <QuestionBlock num="Q46" label="Overall lease compliance — drives cover page" noteColor="amber">
+        <QuestionBlock num="46" label="Overall lease compliance (shown on the title page)" noteColor="amber">
             <RadioGroup
-                label="Overall Compliance"
+                label="Overall lease compliance"
                 options={COMPLIANCE_SCALE}
                 value={data.q46OverallCompliance}
                 onChange={v => onChange('q46OverallCompliance', v)}
                 isInvalid={errors.has('sectionE.q46OverallCompliance')}
             />
             <BulletPointEditor
-                label="Summary Comments"
+                label="Comments"
                 fieldId={`${sectionKey}.q46Comments`}
                 value={data.q46Comments}
                 highlights={highlights?.['q46Comments']}
@@ -776,7 +789,7 @@ const ATTACHMENT_DEFS: { key: keyof IogcSectionF; label: string }[] = [
     { key: 'termsLetter',   label: 'Copy of IOGC Environmental Protection Terms Letter' },
     { key: 'siteSketch',    label: 'Site Sketch and Survey' },
     { key: 'sitePhotos',    label: 'Site Photos' },
-    { key: 'followUpReport', label: 'Follow-Up Compliance Reporting – Photo Log' },
+    { key: 'followUpReport', label: 'Follow Up Compliance Reporting – Photo Log' },
 ];
 
 interface SectionFProps {
@@ -801,7 +814,7 @@ export const IogcSectionFPanel: React.FC<SectionFProps> = ({ data, onChange }) =
     };
 
     return (
-        <Section title="Section F: Attachments">
+        <Section title="F – Environmental Audit Attachments">
             <p className="text-sm text-gray-500 dark:text-gray-400">
                 Check each attachment to include it in the report. Upload a PDF to embed it after the main report pages.
             </p>

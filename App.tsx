@@ -9,16 +9,21 @@ import { retrieveProject } from './components/db';
 const PhotoLog   = lazy(() => import('./components/PhotoLog'));
 const DfrStandard  = lazy(() => import('./components/DfrStandard'));
 const DfrSaskpower = lazy(() => import('./components/DfrSaskpower'));
-const CombinedLog  = lazy(() => import('./components/CombinedLog'));
 const IogcLeaseAudit = lazy(() => import('./components/IogcLeaseAudit'));
 import UpdateModal from './components/UpdateModal';
 import { shouldShowWhatsNew } from './components/WhatsNewModal';
 import { ToastContainer, toast } from './components/Toast';
+import { countMissingImages } from './components/embedImages';
 import PackageProjectModal from './components/PackageProjectModal';
 import OpenPackageModal from './components/OpenPackageModal';
 import MediaWidget from './components/MediaWidget';
 import { getAssetUrl } from './components/SafeImage';
 import { perfMark } from './components/perf';
+import { ReplaceWorkspaceDialog, confirmReplaceWorkspace, fileNameOf } from './components/workspaceGuard';
+import { DayGuardDialogs } from './components/dayGuard';
+import { SaveStatusBar, SaveAlert, SaveStatusSpacer } from './components/save/saveStatus';
+import { SaveDialogs, type OpenProjectDataDetail } from './components/save/saveDialogs';
+import WaitingUploads from './components/save/WaitingUploads';
 
 perfMark('app-module-loaded');
 
@@ -37,6 +42,9 @@ export type AppType = 'photoLog' | 'dfrSaskpower' | 'dfrStandard' | 'combinedLog
 const App: React.FC = () => {
     const [selectedApp, setSelectedApp] = useState<AppType | null>(null);
     const [projectToOpen, setProjectToOpen] = useState<any>(null);
+    // Bumped on every open, so each project gets a fresh editor (its own file link and
+    // Recent Projects ID) even when the same report type is already open.
+    const [openSeq, setOpenSeq] = useState(0);
     const [isUpdateDownloaded, setIsUpdateDownloaded] = useState(false);
     const [showUpdateModal, setShowUpdateModal] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
@@ -52,17 +60,20 @@ const App: React.FC = () => {
                 return;
             }
             const projectData = JSON.parse(content);
+            const missing = countMissingImages(projectData?.photosData ?? []);
+            if (missing) toast(`${missing} photo${missing === 1 ? ' in this file was' : 's in this file were'} saved without ${missing === 1 ? 'its image' : 'their images'} by an older version. Re-attach ${missing === 1 ? 'it' : 'them'}, or open the report from Recent Projects if it's there, then save again.`, 'error');
             const ext = path.split('.').pop();
             let type: AppType | null = null;
 
             if (ext === 'plog') type = 'photoLog';
             else if (ext === 'dfr') type = 'dfrStandard';
             else if (ext === 'spdfr') type = 'dfrSaskpower';
-            else if (ext === 'clog') type = 'combinedLog';
+            else if (ext === 'clog') type = 'photoLog'; // Combined Logs merged into Photo Log
             else if (ext === 'iogc') type = 'iogcLeaseAudit';
 
             if (type) {
                 setProjectToOpen({ ...projectData, filePath: path });
+                setOpenSeq(n => n + 1);
                 setSelectedApp(type);
             } else {
                 alert('Could not determine project type from file extension.');
@@ -83,6 +94,7 @@ const App: React.FC = () => {
                 // @ts-ignore
                 const result = await window.electronAPI.readFile(filePath);
                 if (result.success && result.data) {
+                    if (!(await confirmReplaceWorkspace(fileNameOf(result.path)))) return;
                     loadProjectFromFileContent(result.data, result.path);
                 } else {
                     alert(`Failed to read the file: ${result.error}`);
@@ -163,13 +175,45 @@ const App: React.FC = () => {
         }
     }, []);
 
+    // Recovered (AutoRecover) or waiting (saved on this PC while offline) report contents:
+    // open them in their editor, linked to their file, with the changes still to be saved.
+    useEffect(() => {
+        const onOpenData = (e: Event) => {
+            const { payload, path, appType, recovered = true } = (e as CustomEvent<OpenProjectDataDetail>).detail;
+            try {
+                const projectData = JSON.parse(payload);
+                setProjectToOpen({ ...projectData, filePath: path, recovered });
+                setOpenSeq(n => n + 1);
+                setSelectedApp(appType as AppType);
+                if (recovered) toast('Recovered changes opened — press Save to keep them.', 'info');
+            } catch (err) {
+                console.error('Could not open recovered report:', err);
+                toast('That recovered copy could not be opened.', 'error');
+            }
+        };
+        // Open a report file by path (e.g. from the "waiting for the server" list).
+        const onOpenPath = async (e: Event) => {
+            const { path } = (e as CustomEvent<{ path: string }>).detail;
+            const result = await window.electronAPI?.readFile?.(path);
+            if (result?.success && result.data) {
+                if (!(await confirmReplaceWorkspace(fileNameOf(result.path)))) return;
+                loadProjectFromFileContent(result.data, result.path);
+            } else toast(`Couldn’t open ${fileNameOf(path)}: ${result?.error || 'file not found'}`, 'error');
+        };
+        window.addEventListener('xtec-open-project-data', onOpenData);
+        window.addEventListener('xtec-open-file-path', onOpenPath);
+        return () => {
+            window.removeEventListener('xtec-open-project-data', onOpenData);
+            window.removeEventListener('xtec-open-file-path', onOpenPath);
+        };
+    }, []);
+
     // Prefetch lazy report chunks after mount so they're cached when the user navigates
     useEffect(() => {
         const t = setTimeout(() => {
             import('./components/PhotoLog');
             import('./components/DfrStandard');
             import('./components/DfrSaskpower');
-            import('./components/CombinedLog');
             import('./components/IogcLeaseAudit');
         }, 1000);
         return () => clearTimeout(t);
@@ -196,6 +240,7 @@ const App: React.FC = () => {
 
     const handleSelectApp = (app: AppType) => {
         setProjectToOpen(null);
+        setOpenSeq(n => n + 1);
         setSelectedApp(app);
     };
 
@@ -208,6 +253,7 @@ const App: React.FC = () => {
             }
             // Pass the timestamp along with the project data so the component knows its own ID
             setProjectToOpen({ ...projectData, timestamp: project.timestamp, newDay: (project as any).newDay ?? false });
+            setOpenSeq(n => n + 1);
             setSelectedApp(project.type);
         } catch (e) {
             console.error("Failed to load project data:", e);
@@ -227,8 +273,9 @@ const App: React.FC = () => {
         setProjectToOpen(null);
     };
 
-    const handleImportProject = (project: RecentProject) => {
+    const handleImportProject = async (project: RecentProject) => {
         setOpenPackageZipData(null);
+        if (!(await confirmReplaceWorkspace(project.name))) return;
         handleOpenProject(project);
     };
 
@@ -240,6 +287,11 @@ const App: React.FC = () => {
                 duration={2800}
                 style={{ '--success-bg': '#007D8C', '--success-border': '#007D8C', '--success-text': '#ffffff' } as React.CSSProperties}
             />
+            <ReplaceWorkspaceDialog />
+            <DayGuardDialogs />
+            <SaveDialogs />
+            {!projectToOpen?.autoPdfExport && <WaitingUploads />}
+            {selectedApp && !projectToOpen?.autoPdfExport && <><SaveStatusBar /><SaveAlert /></>}
             {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
             {showPackageModal && <PackageProjectModal onClose={() => setShowPackageModal(false)} />}
             {openPackageZipData && <OpenPackageModal zipData={openPackageZipData} onClose={() => setOpenPackageZipData(null)} onImportProject={handleImportProject} />}
@@ -262,7 +314,7 @@ const App: React.FC = () => {
                     </motion.div>
                 ) : (
                     <motion.div
-                        key={selectedApp}
+                        key={`${selectedApp}-${openSeq}`}
                         initial={projectToOpen?.autoPdfExport ? false : { opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
@@ -278,8 +330,8 @@ const App: React.FC = () => {
                                         return <DfrSaskpower onBack={handleBackToHome} onBackDirect={handleBackDirect} initialData={projectToOpen} />;
                                     case 'dfrStandard':
                                         return <DfrStandard onBack={handleBackToHome} onBackDirect={handleBackDirect} initialData={projectToOpen} />;
-                                    case 'combinedLog':
-                                        return <CombinedLog onBack={handleBackToHome} onBackDirect={handleBackDirect} initialData={projectToOpen} />;
+                                    case 'combinedLog': // legacy .clog recents open in the Photo Log
+                                        return <PhotoLog onBack={handleBackToHome} onBackDirect={handleBackDirect} initialData={projectToOpen} />;
                                     case 'iogcLeaseAudit':
                                         return <IogcLeaseAudit onBack={handleBackToHome} initialData={projectToOpen} />;
                                     default:
@@ -287,6 +339,7 @@ const App: React.FC = () => {
                                 }
                             })()}
                         </Suspense>
+                        <SaveStatusSpacer />
                     </motion.div>
                 )}
             </AnimatePresence>

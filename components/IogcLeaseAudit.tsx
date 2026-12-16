@@ -9,6 +9,11 @@ import { IogcCoverSection, IogcSectionAPanel, IogcSectionBPanel, IogcSectionCPan
 import { generateIogcPdf } from './iogc/IogcPdfGenerator';
 import CommentsRail, { FieldComment, CommentAnchor } from './CommentsRail';
 import { CommentAnchorPosition } from './BulletPointEditor';
+import { useWorkspaceGuard, confirmReplaceWorkspace, fileNameOf } from './workspaceGuard';
+import { rememberFilePath, openProjectFile, moveFilePath } from './projectFilePath';
+import { useProjectSave, withoutOpenFlags } from './save/useProjectSave';
+import UnsavedChangesDialog from './save/UnsavedChangesDialog';
+import { toast } from './Toast';
 
 // ─── Recent Projects Utility ───────────────────────────────────────
 
@@ -20,9 +25,10 @@ const getRecentProjects = (): RecentProjectMetadata[] => {
     catch { return []; }
 };
 
-const addRecentProject = async (projectData: any, info: { type: AppType; name: string; projectNumber: string; proponent?: string; date?: string }) => {
-    const timestamp = Date.now();
-    try { await storeProject(timestamp, projectData); } catch (e) { console.error('Failed to save project:', e); return; }
+const addRecentProject = async (projectData: any, info: { type: AppType; name: string; projectNumber: string; proponent?: string; date?: string }, existingTimestamp?: number): Promise<number | null> => {
+    const projectsNow = getRecentProjects();
+    const timestamp = existingTimestamp && projectsNow.some(p => p.timestamp === existingTimestamp) ? existingTimestamp : Date.now();
+    try { await storeProject(timestamp, projectData); } catch (e) { console.error('Failed to save project:', e); return null; }
     try {
         const firstPhoto = projectData.photosData?.find((p: any) => p.imageUrl && !p.isMap);
         const thumbnail = await generateProjectThumbnail({ type: info.type, projectName: info.name, firstPhotoUrl: firstPhoto?.imageUrl || null });
@@ -31,14 +37,18 @@ const addRecentProject = async (projectData: any, info: { type: AppType; name: s
 
     const projects = getRecentProjects();
     const id = `${info.type}-${info.name}-${info.projectNumber}`;
-    const existing = projects.find(p => `${p.type}-${p.name}-${p.projectNumber}` === id);
-    const filtered = projects.filter(p => `${p.type}-${p.name}-${p.projectNumber}` !== id);
-    if (existing) { try { await deleteProject(existing.timestamp); await deleteThumbnail(existing.timestamp); } catch {} }
+    const existing = projects.find(p => p.timestamp !== timestamp && `${p.type}-${p.name}-${p.projectNumber}` === id);
+    const filtered = projects.filter(p => p.timestamp !== timestamp && `${p.type}-${p.name}-${p.projectNumber}` !== id);
+    if (existing) {
+        moveFilePath(existing.timestamp, timestamp); // keep the link to its saved file
+        try { await deleteProject(existing.timestamp); await deleteThumbnail(existing.timestamp); } catch {}
+    }
     let updated = [{ ...info, timestamp }, ...filtered];
     if (updated.length > 50) {
         for (const p of updated.splice(50)) { try { await deleteProject(p.timestamp); await deleteThumbnail(p.timestamp); } catch {} }
     }
     try { localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(updated)); } catch {}
+    return timestamp;
 };
 
 // ─── Helpers ───────────────────────────────────────────────────────
@@ -115,7 +125,7 @@ const emptyCover: IogcCoverData = {
     reportAddressesHousekeeping: '', reportAddressesProtection: '', reportAddressesSummary: '',
     reportAddressesTermsReview: '', attachTermsLetter: '', attachSiteSketch: '', attachSitePhotos: '',
     attachFollowUp: '', complianceStatus: '', nonComplianceSummaryIncluded: '', recommendationsIncluded: '', complianceDescriptionIncluded: '',
-    declarationName: '', declarationDesignation: '', declarationDate: '',
+    declarationName: '', declarationDesignation: '', declarationDate: '', siteTypeOther: '',
 };
 
 const emptySectionA: IogcSectionA = {
@@ -126,11 +136,11 @@ const emptySectionA: IogcSectionA = {
     q3WildlifeSurvey: '', q3Comments: '', q4AdditionalMitigation: '', q4Comments: '',
     q5FenceAlterations: '', q5Comments: '', q6WaterWellTesting: '', q6ResultsIncluded: '', q6Comments: '',
     q7WasteLocation: '', q7ReserveLocation: '', q7ComplianceWithRegs: '', q7MudType: '', q7SumpType: '',
-    q7DisposalMethods: [], q7RemoteSumpOS: '', q7Comments: '',
+    q7DisposalMethods: [], q7RemoteSumpOS: '', q7Comments: '', q7MudTypeOther: '', q7SumpTypeOther: '', q7DisposalOther: '',
     q8LandsprayOnReserve: '', q8ReportAttached: '', q8MeetsCriteria: '',
-    q9TimberMethods: [], q9FnNotification: '',
+    q9TimberMethods: [], q9FnNotification: '', q9TimberOther: '',
     q10ProgressiveReclamation: '', q10SlopesContoured: '', q10SoilsRespread: '', q10VegetationMethod: '',
-    q10CertifiedSeed: '', q10VegetationEstablishment: '', q10Comments: '',
+    q10CertifiedSeed: '', q10VegetationEstablishment: '', q10Comments: '', q10VegetationMethodOther: '',
     q11ConstructionCleanup: '', q11Comments: '',
 };
 
@@ -172,7 +182,7 @@ const emptySectionD: IogcSectionD = {
 
 const emptySectionE: IogcSectionE = {
     q42IogcTerms: '', q42Comments: '', q43OtherRegulations: '', q43Comments: '',
-    q44SummaryNonCompliance: '', q45NonComplianceFollowUp: '', q46OverallCompliance: '', q46Comments: '',
+    q44SummaryNonCompliance: '', q45NonComplianceFollowUp: '', q45Comments: '', q46OverallCompliance: '', q46Comments: '',
 };
 
 const emptyAttachment = (): IogcAttachment => ({ included: false });
@@ -189,6 +199,61 @@ const emptyData: IogcLeaseAuditData = {
     sectionF: emptySectionF,
 };
 
+// ─── Older files → the report's answer choices ─────────────────────
+
+const OPTS_SUMP = ['Earth Pit', 'Sump', 'Remote Earth Pit'];
+const OPTS_VEG = ['Natural regenerations', 'Re-seeded with approved Native mix', 'Re-seeded with certified agronomic mix'];
+const appendText = (a: string, b: string) => [a, b].filter(t => t && t.trim()).join('\n');
+
+/** Fill in missing fields and move answers saved by earlier versions into the report's format. */
+export const migrateIogcData = (pd: any): IogcLeaseAuditData => {
+    const A = { ...emptySectionA, ...(pd.sectionA ?? {}) };
+    const D = { ...emptySectionD, ...(pd.sectionD ?? {}) };
+    const E = { ...emptySectionE, ...(pd.sectionE ?? {}) };
+    // Q1: "Single lift" → "Single lift stripping"
+    if (A.q1ConstructionMethod === 'Single lift') A.q1ConstructionMethod = 'Single lift stripping';
+    if (A.q1ConstructionMethod === 'Two-lift') A.q1ConstructionMethod = 'Two-lift stripping';
+    // Q2: cultural sites is Yes/No; older free text goes to the comments
+    if (A.q2CulturalSites && !['Yes', 'No'].includes(A.q2CulturalSites)) {
+        if (!/^n\/?a$/i.test(A.q2CulturalSites.trim())) A.q2Comments = appendText(A.q2CulturalSites, A.q2Comments);
+        A.q2CulturalSites = '';
+    }
+    // Q7: mud type, sump type and disposal method are separate choices
+    if (A.q7MudType && !['Gel-Chemical', 'Other'].includes(A.q7MudType)) {
+        if (/gel/i.test(A.q7MudType)) A.q7MudType = 'Gel-Chemical';
+        else { A.q7MudTypeOther = A.q7MudType; A.q7MudType = 'Other'; }
+    }
+    const disposal: string[] = Array.isArray(A.q7DisposalMethods) ? A.q7DisposalMethods : [];
+    const sumpFromDisposal = disposal.find(d => OPTS_SUMP.includes(d));
+    if (sumpFromDisposal) {
+        if (!A.q7SumpType) A.q7SumpType = sumpFromDisposal;
+        A.q7DisposalMethods = disposal.filter(d => !OPTS_SUMP.includes(d));
+    }
+    if (A.q7SumpType && ![...OPTS_SUMP, 'Other'].includes(A.q7SumpType)) { A.q7SumpTypeOther = A.q7SumpType; A.q7SumpType = 'Other'; }
+    // Q10
+    if (A.q10VegetationMethod && ![...OPTS_VEG, 'Other'].includes(A.q10VegetationMethod)) { A.q10VegetationMethodOther = A.q10VegetationMethod; A.q10VegetationMethod = 'Other'; }
+    if (/^n\/?a$/i.test(A.q10VegetationEstablishment || '')) A.q10VegetationEstablishment = '';
+    // Q30 / Q39 read "Compliant" in the report
+    for (const k of ['q30Signage', 'q39Erp'] as const) {
+        if (/^in compliance/i.test(D[k] || '')) D[k] = 'Compliant';
+        else if (/^not in compliance/i.test(D[k] || '')) D[k] = 'Non-compliant';
+    }
+    // Q45: a short status line + comments; older files had one long field
+    if (pd.sectionE && pd.sectionE.q45Comments === undefined && (E.q45NonComplianceFollowUp || '').length > 60) {
+        E.q45Comments = E.q45NonComplianceFollowUp; E.q45NonComplianceFollowUp = '';
+    }
+    return {
+        ...emptyData, ...withoutOpenFlags(pd),
+        cover: { ...emptyCover, ...(pd.cover ?? {}) },
+        sectionA: A,
+        sectionB: { ...emptySectionB, ...(pd.sectionB ?? {}) },
+        sectionC: { ...emptySectionC, ...(pd.sectionC ?? {}) },
+        sectionD: D,
+        sectionE: E,
+        sectionF: { ...emptySectionF, ...(pd.sectionF ?? {}) },
+    };
+};
+
 // ─── Main Component ────────────────────────────────────────────────
 
 interface Props { onBack: () => void; initialData?: any; }
@@ -201,10 +266,35 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
     const [showStatusModal, setShowStatusModal] = useState(false);
     const [statusMessage, setStatusMessage] = useState('');
     const [zoomLevel, setZoomLevel] = useState(100);
-    const [isDirty, setIsDirty] = useState(false);
+    // Saving: the same flow as every other editor (see save/useProjectSave).
+    const save = useProjectSave<IogcLeaseAuditData>({
+        label: 'IOGC Audit',
+        appType: 'iogcLeaseAudit',
+        lockWhileOpen: true, // audits can be shared (follow-up, reviewer)
+        projectKey: d => d.projectNumber,
+        title: d => [d.projectName || 'Untitled IOGC Audit', d.cover?.auditDate].filter(Boolean).join(' – '),
+        initialData,
+        initialDate: initialData?.cover?.auditDate ?? null,
+        getSnapshot: () => data,
+        getDate: d => d.cover?.auditDate,
+        buildFile: async d => JSON.stringify(d),
+        fileName: d => `${(d.projectName || '').replace(/[^a-z0-9_]/gi, '-').toLowerCase() || 'project'}_${formatDateForFilename(d.cover.auditDate)}.iogc`,
+        updateRecent: (d, _path, ts) => addRecentProject(d, recentInfo(d), ts),
+        watch: [data],
+    });
+    const { isDirty, setIsDirty, isDirtyRef, savedFilePathRef, projectTimestampRef, fileDateRef, lastSyncedAt: lastSavedAt, justSaved } = save;
+    useWorkspaceGuard(data.projectName || '', isDirty);
     const [showUnsavedModal, setShowUnsavedModal] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const pendingCloseRef = useRef(false);
+    const [showMoreMenu, setShowMoreMenu] = useState(false);
+    const moreMenuRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!showMoreMenu) return;
+        const close = (e: MouseEvent) => { if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) setShowMoreMenu(false); };
+        document.addEventListener('mousedown', close);
+        return () => document.removeEventListener('mousedown', close);
+    }, [showMoreMenu]);
 
     // Comments rail state
     const [commentsCollapsed, setCommentsCollapsed] = useState(false);
@@ -416,15 +506,6 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
         }
     }, []);
 
-    // ─── Autofill: Item 46 → cover.complianceStatus ───────────────
-    // Keeps the cover page compliance badge in sync without requiring
-    // the user to enter the same value twice.
-    useEffect(() => {
-        const q46 = data.sectionE.q46OverallCompliance;
-        if (!q46) return;
-        setData(prev => ({ ...prev, cover: { ...prev.cover, complianceStatus: q46 } }));
-    }, [data.sectionE.q46OverallCompliance]);
-
     // ─── Autofill: cover.siteStatus → sectionC.q15Activity ────────
     // Q15 asks the same question as the cover sheet site status — keep in sync.
     useEffect(() => {
@@ -436,19 +517,26 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
     // ─── Load / Save ───────────────────────────────────────────────
 
     const processLoadedData = (projectData: any) => {
-        setData({ ...emptyData, ...projectData, sectionF: { ...emptySectionF, ...(projectData.sectionF ?? {}) } });
+        setData(migrateIogcData(projectData));
     };
 
     const prepareStateForStorage = () => ({ ...data });
 
-    const parseAndLoadProject = async (content: string) => {
+    const recentInfo = (d: IogcLeaseAuditData) => {
+        const fd = formatDateForRecentProject(d.cover?.auditDate || d.date);
+        return { type: 'iogcLeaseAudit' as AppType, name: `${d.projectName || 'Untitled IOGC Audit'}${fd ? ` - ${fd}` : ''}`, projectNumber: d.projectNumber, proponent: d.proponent, date: d.cover?.auditDate || d.date };
+    };
+
+    const parseAndLoadProject = async (content: string, filePath: string | null = null) => {
         try {
-            const pd = JSON.parse(content);
-            processLoadedData(pd);
-            const state = prepareStateForStorage();
-            const fd = formatDateForRecentProject(pd.cover?.auditDate || pd.date);
-            const name = `${pd.projectName || 'Untitled IOGC Audit'}${fd ? ` - ${fd}` : ''}`;
-            await addRecentProject(state, { type: 'iogcLeaseAudit', name, projectNumber: pd.projectNumber, proponent: pd.proponent, date: pd.cover?.auditDate || pd.date });
+            const loaded = migrateIogcData(JSON.parse(content));
+            setData(loaded);
+            const ts = await addRecentProject(loaded, recentInfo(loaded));
+            projectTimestampRef.current = ts;
+            savedFilePathRef.current = filePath;
+            fileDateRef.current = loaded.cover?.auditDate ?? null;
+            rememberFilePath(ts, filePath);
+            setIsDirty(false);
         } catch { alert('Error parsing project file.'); }
     };
 
@@ -501,37 +589,20 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
 
     // ─── Save / Export ─────────────────────────────────────────────
 
-    const handleSaveProject = async () => {
-        const state = prepareStateForStorage();
-        const fd = formatDateForRecentProject(data.cover.auditDate || data.date);
-        const name = `${data.projectName || 'Untitled IOGC Audit'}${fd ? ` - ${fd}` : ''}`;
-        await addRecentProject(state, { type: 'iogcLeaseAudit', name, projectNumber: data.projectNumber, proponent: data.proponent, date: data.cover?.auditDate || data.date });
+    const handleQuickSave = () => save.manualSave();
+    const handleSaveProject = () => save.saveAs();
 
-        const exportData = { ...data };
-        const sanitize = (n: string) => n.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
-        const filename = `${sanitize(data.projectName) || 'project'}_${formatDateForFilename(data.cover.auditDate)}.iogc`;
-        // @ts-ignore
-        if (window.electronAPI) { // @ts-ignore
-            await window.electronAPI.saveProject(JSON.stringify(exportData), filename);
-        } else {
-            const blob = new Blob([JSON.stringify(exportData)], { type: 'application/json' });
-            const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename;
-            document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(a.href);
-        }
-        setIsDirty(false);
-    };
-
-    const handleSavePdf = async () => {
+    const handleSavePdf = async (printFriendly = false) => {
         if (!validateForm()) return;
         setStatusMessage('Generating PDF...'); setShowStatusModal(true);
         await new Promise(r => setTimeout(r, 50));
         try {
-            const state = prepareStateForStorage();
-            const fd = formatDateForRecentProject(data.cover.auditDate || data.date);
-            const name = `${data.projectName || 'Untitled IOGC Audit'}${fd ? ` - ${fd}` : ''}`;
-            await addRecentProject(state, { type: 'iogcLeaseAudit', name, projectNumber: data.projectNumber, proponent: data.proponent, date: data.cover?.auditDate || data.date });
+            const pdfTs = await addRecentProject(prepareStateForStorage(), recentInfo(data), projectTimestampRef.current ?? undefined);
+            if (pdfTs) { projectTimestampRef.current = pdfTs; rememberFilePath(pdfTs, savedFilePathRef.current); }
 
-            const { blob, filename } = await generateIogcPdf(data, setStatusMessage);
+            const result = await generateIogcPdf(data, setStatusMessage, { printFriendly });
+            const blob = result.blob;
+            const filename = printFriendly ? result.filename.replace(/\.pdf$/i, '_print.pdf') : result.filename;
             const pdfUrl = URL.createObjectURL(blob);
             setPdfPreview({ url: pdfUrl, filename, blob });
         } finally { setShowStatusModal(false); }
@@ -540,7 +611,7 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
     // Keyboard shortcuts
     useEffect(() => {
         const api = window.electronAPI;
-        if (api?.onSaveProjectShortcut) { api.removeSaveProjectShortcutListener?.(); api.onSaveProjectShortcut(() => handleSaveProject()); }
+        if (api?.onSaveProjectShortcut) { api.removeSaveProjectShortcutListener?.(); api.onSaveProjectShortcut(() => handleQuickSave()); }
         if (api?.onExportPdfShortcut) { api.removeExportPdfShortcutListener?.(); api.onExportPdfShortcut(() => handleSavePdf()); }
         return () => { api?.removeSaveProjectShortcutListener?.(); api?.removeExportPdfShortcutListener?.(); };
     }, [data]);
@@ -563,12 +634,13 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
 
     const handleOpenProject = async () => {
         // @ts-ignore
-        if (window.electronAPI) { const c = await window.electronAPI.loadProject('iogc'); if (c) await parseAndLoadProject(c); }
+        if (window.electronAPI) { const f = await openProjectFile('iogc'); if (f && await confirmReplaceWorkspace(fileNameOf(f.path))) await parseAndLoadProject(f.data, f.path); }
         else { fileInputRef.current?.click(); }
     };
     const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const f = e.target.files?.[0]; if (!f) return;
-        await parseAndLoadProject(await f.text());
+        const text = await f.text();
+        if (await confirmReplaceWorkspace(f.name)) await parseAndLoadProject(text);
         if (e.target) e.target.value = '';
     };
 
@@ -577,21 +649,66 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
     const hasAnyInlineComments = allComments.length > 0;
 
     return (
-        <div className="bg-gray-100 dark:bg-gray-900 min-h-screen transition-colors duration-200">
+        <div className="bg-gray-50 dark:bg-[#161618] min-h-screen transition-colors duration-200">
             {pdfPreview && <PdfPreviewModal url={pdfPreview.url} filename={pdfPreview.filename} onClose={() => setPdfPreview(null)} pdfBlob={pdfPreview.blob} />}
             {showStatusModal && <ActionStatusModal message={statusMessage} />}
 
             <div className="flex justify-center p-2 sm:p-4 lg:p-6 xl:p-8">
                 <div className="flex-1 min-w-0 max-w-[1400px]">
-                    {/* Toolbar */}
-                    <div className="sticky top-0 z-40 bg-gray-100 dark:bg-gray-900 py-2 mb-4 border-b border-gray-200 dark:border-gray-700">
+                    {/* Toolbar — same layout as the DFR editors */}
+                    <div className="sticky top-0 z-40 bg-gray-50/95 dark:bg-[#161618]/95 backdrop-blur-sm py-2.5 mb-4 border-b border-gray-200/60 dark:border-white/5">
                         <div className="flex flex-wrap justify-between items-center gap-2">
-                            <button onClick={handleBack} className="bg-gray-200 hover:bg-gray-300 text-gray-800 dark:bg-gray-700 dark:hover:bg-gray-600 dark:text-white font-bold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition"><ArrowLeftIcon /> <span>Home</span></button>
-                            <div className="flex flex-wrap justify-end gap-2">
-                                <button onClick={handleOpenProject} className="bg-gray-600 hover:bg-gray-700 dark:bg-gray-500 dark:hover:bg-gray-600 text-white font-bold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition"><FolderOpenIcon /> <span>Open Project</span></button>
+                            <button onClick={handleBack} className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition duration-200">
+                                <ArrowLeftIcon /> <span>Home</span>
+                            </button>
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                {lastSavedAt && (
+                                    <span className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
+                                        <svg className="w-3 h-3 text-green-500" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg>
+                                        <span>Saved {lastSavedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+                                    </span>
+                                )}
+                                <button onClick={handleQuickSave} title={justSaved ? 'Saved' : 'Save (Ctrl+S)'}
+                                    className={`p-2.5 rounded-lg transition-all duration-200 ${justSaved ? 'bg-green-600 hover:bg-green-700 text-white' : 'bg-[#007D8C] hover:bg-[#006b7a] text-white'}`}>
+                                    {justSaved ? <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5"/></svg> : <SaveIcon className="w-4 h-4" />}
+                                </button>
+                                <div className="relative" ref={moreMenuRef}>
+                                    <button onClick={() => setShowMoreMenu(v => !v)} title="File options"
+                                        className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-[#1c1c1e] hover:bg-gray-50 dark:hover:bg-[#2a2a2e] text-gray-700 dark:text-gray-200 font-semibold py-2 px-3 rounded-lg inline-flex items-center gap-1.5 transition duration-200">
+                                        <FolderOpenIcon className="w-4 h-4" /> <span>File</span>
+                                        <svg className={`w-3.5 h-3.5 text-gray-400 transition-transform duration-200 ${showMoreMenu ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg>
+                                    </button>
+                                    {showMoreMenu && (
+                                        <div className="absolute right-0 top-full mt-1 z-50 bg-white dark:bg-[#1c1c1e] border border-gray-200 dark:border-[#007D8C]/20 rounded-xl shadow-xl py-1 min-w-[180px] overflow-hidden">
+                                            <button onClick={() => { setShowMoreMenu(false); handleQuickSave(); }} className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <SaveIcon color="currentColor" className="w-4 h-4 shrink-0 text-gray-400" /> Save
+                                            </button>
+                                            <button onClick={() => { setShowMoreMenu(false); handleSaveProject(); }} className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <SaveIcon color="currentColor" className="w-4 h-4 shrink-0 text-gray-400" /> Save As…
+                                            </button>
+                                            <button onClick={() => { setShowMoreMenu(false); save.moveToServer(); }} title="Put this report on the server; a local copy stays on this PC for offline work"
+                                                className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <svg className="w-4 h-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 16V8m0 0l-3 3m3-3l3 3M6.5 19h11a4.5 4.5 0 00.9-8.91A6 6 0 006.6 9.1 5 5 0 006.5 19z"/></svg> Move to server…
+                                            </button>
+                                            <button onClick={() => { setShowMoreMenu(false); save.showVersionHistory(); }} title="Earlier saved versions of this report, kept on this PC"
+                                                className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <svg className="w-4 h-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 2m6-2a9 9 0 11-3-6.7M21 4v4h-4"/></svg> Version history…
+                                            </button>
+                                            <div className="my-1 border-t border-gray-100 dark:border-white/5" />
+                                            <button onClick={() => { setShowMoreMenu(false); handleSavePdf(); }} className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <DownloadIcon color="currentColor" className="w-4 h-4 shrink-0 text-gray-400" /> Export PDF
+                                            </button>
+                                            <button onClick={() => { setShowMoreMenu(false); handleSavePdf(true); }} title="Keeps the cover photo and teal bars inside the page edges, so office printers print them with an even white border" className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <DownloadIcon color="currentColor" className="w-4 h-4 shrink-0 text-gray-400" /> Export PDF for printing
+                                            </button>
+                                            <div className="my-1 border-t border-gray-100 dark:border-white/5" />
+                                            <button onClick={() => { setShowMoreMenu(false); handleOpenProject(); }} className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                                <FolderOpenIcon className="w-4 h-4 shrink-0 text-gray-400" /> Open…
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                                 <input type="file" ref={fileInputRef} onChange={handleFileSelected} style={{ display: 'none' }} accept=".iogc" />
-                                <button onClick={handleSaveProject} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition"><SaveIcon /> <span>Save Project</span></button>
-                                <button onClick={handleSavePdf} className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition"><DownloadIcon /> <span>Save to PDF</span></button>
                             </div>
                         </div>
                     </div>
@@ -608,7 +725,6 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
                         <IogcCoverSection
                             cover={data.cover}
                             topLevel={data}
-                            derivedComplianceStatus={data.sectionE.q46OverallCompliance}
                             onChange={(f, v) => handleSectionChange('cover', f as string, v)}
                             onTopChange={handleTopChange}
                             onToggleArray={(f, item) => handleToggleArray('cover', f as string, item)}
@@ -733,17 +849,29 @@ const IogcLeaseAudit = ({ onBack, initialData }: Props): ReactElement => {
                 </div>
             )}
             {showUnsavedModal && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-                    <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-xl max-w-md">
-                        <h3 className="text-lg font-bold text-gray-800 dark:text-white mb-2">Unsaved Changes</h3>
-                        <p className="text-gray-700 dark:text-gray-300 mb-4">You have unsaved changes. Are you sure you want to leave?</p>
-                        <div className="flex gap-3">
-                            <button onClick={() => { setShowUnsavedModal(false); setIsDirty(false); if (pendingCloseRef.current) { // @ts-ignore
-                                window.electronAPI?.confirmClose(); } else { onBack(); } }} className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg transition">Leave Without Saving</button>
-                            <button onClick={() => setShowUnsavedModal(false)} className="bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-2 px-4 rounded-lg transition">Cancel</button>
-                        </div>
-                    </div>
-                </div>
+                <UnsavedChangesDialog
+                    closingApp={pendingCloseRef.current}
+                    onSave={() => handleQuickSave()}
+                    isDirty={() => isDirtyRef.current}
+                    onCancel={() => {
+                        setShowUnsavedModal(false);
+                        if (pendingCloseRef.current) {
+                            pendingCloseRef.current = false;
+                            // @ts-ignore
+                            window.electronAPI?.cancelClose();
+                        }
+                    }}
+                    onDiscard={() => {
+                        save.discardRecovery();
+                        setShowUnsavedModal(false);
+                        if (pendingCloseRef.current) {
+                            // @ts-ignore
+                            window.electronAPI?.confirmClose();
+                        } else {
+                            (onBack)();
+                        }
+                    }}
+                />
             )}
         </div>
     );

@@ -9,6 +9,16 @@ const os = require('os');
 // for Vite HMR; it is never included in the packaged build's CSP.
 if (!app.isPackaged) process.env['ELECTRON_DISABLE_SECURITY_WARNINGS'] = 'true';
 
+// --- Beta / test builds ("npm run package:beta") ---
+// The beta exe is named "X-TES Digital Reporting (BETA).exe". Give it its own
+// name and data folder so it never shares Recent Projects / IndexedDB / the
+// single-instance lock with the tester's real install, and never auto-updates.
+const IS_BETA = app.isPackaged && path.basename(process.execPath).includes('(BETA)');
+if (IS_BETA) {
+  app.setName('X-TES Digital Reporting (BETA)');
+  app.setPath('userData', path.join(app.getPath('appData'), 'X-TES Digital Reporting (BETA)'));
+}
+
 // In packaged builds the self-contained bundle (with jspdf inlined) lives in resources/.
 // In development the raw source file is loaded directly (jspdf resolved from node_modules).
 const generatorPath = app.isPackaged
@@ -34,6 +44,47 @@ const REPORT_ISSUE_URL = process.env.REPORT_ISSUE_URL || 'https://forms.office.c
 
 // --- Security: Allowed Extensions for File Operations ---
 const ALLOWED_EXTENSIONS = ['.dfr', '.spdfr', '.plog', '.clog', '.iogc', '.json'];
+
+// Every project save goes through safeWriteFile (see safeWrite.js).
+import { safeWriteFile, isNetworkPath } from './safeWrite.mjs'; // bundled into the build (with atomically)
+import * as recovery from './recoveryStore.mjs'; // AutoRecover + saves waiting for the server
+import * as serverLinks from './serverLinks.mjs'; // Move to server: local copy ↔ server file
+import * as fileLock from './fileLock.mjs';       // "Open on another laptop" lock (IOGC) + server write lock
+import * as versions from './versions.mjs';       // version history
+import { startCatchUp, catchUpNow, logId } from './catchUp.mjs'; // finishes saves waiting for the server
+
+/** Save log (logs/save-log.txt): what was saved where, and any retries — for problem reports. */
+function saveLog(line) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, 'save-log.txt');
+    try { if (fs.statSync(f).size > 1_000_000) fs.renameSync(f, f + '.old'); } catch { /* new log */ }
+    fs.appendFileSync(f, `${new Date().toISOString()} ${line}\n`);
+  } catch { /* logging must never throw */ }
+}
+/** Tell every window about background catch-up results. */
+function notifyCatchUp(event) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    try { if (!w.isDestroyed()) w.webContents.send('catch-up-event', event); } catch { /* closing */ }
+  }
+}
+
+/** Progress callback that forwards save progress to the window that asked for the save (throttled). */
+function saveProgressTo(event, filePath) {
+  let last = 0;
+  return ({ pct, phase }) => {
+    const now = Date.now();
+    if (phase === 'writing' && now - last < 80) return;
+    last = now;
+    try { if (!event.sender.isDestroyed()) event.sender.send('save-progress', { path: filePath, pct, phase }); } catch { /* window closed */ }
+  };
+}
+/** Adds `network: true` when the file is on a server (UNC path or mapped network drive). */
+async function withNetworkFlag(result, filePath) {
+  if (!result || !result.success) return result;
+  return { ...result, network: await isNetworkPath(filePath).catch(() => false) };
+}
 
 // --- Squirrel install/update event detection (Windows only, must be checked early) ---
 const isSquirrelEvent = process.platform === 'win32' &&
@@ -319,6 +370,54 @@ function createWindow() {
     }
   });
 
+  // If the window's page crashes (e.g. out of memory on a very large import),
+  // record why and offer to reload instead of leaving a dead window.
+  const logCrash = (what, details) => {
+    try {
+      const dir = path.join(app.getPath('userData'), 'logs');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, 'crash.log'), `${new Date().toISOString()} ${what} ${JSON.stringify(details || {})} v${app.getVersion()}\n`);
+    } catch { /* logging must never throw */ }
+  };
+  mainWindow.webContents.on('render-process-gone', async (_event, details) => {
+    logCrash('render-process-gone', details);
+    if (details.reason === 'clean-exit') return;
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'error',
+      title: 'X-TES Digital Reporting',
+      message: 'The report window stopped working.',
+      detail: `Reason: ${details.reason}. Changes since your last save may be lost.\n\nIf this happened during a large import, try importing fewer files at a time.`,
+      buttons: ['Reload', 'Close'],
+      defaultId: 0,
+    });
+    if (response === 0 && !mainWindow.isDestroyed()) mainWindow.reload();
+  });
+  mainWindow.on('unresponsive', () => logCrash('unresponsive'));
+  mainWindow.on('responsive', () => logCrash('responsive-again'));
+
+  // Beta builds: make it unmistakable which copy is open — title bar/taskbar
+  // always end in "— BETA", plus a fixed orange badge on every screen.
+  if (IS_BETA) {
+    const BETA_SUFFIX = ' — BETA';
+    mainWindow.on('page-title-updated', (event, title) => {
+      event.preventDefault();
+      mainWindow.setTitle(title.endsWith(BETA_SUFFIX) ? title : title + BETA_SUFFIX);
+    });
+    mainWindow.setTitle(mainWindow.getTitle() + BETA_SUFFIX);
+    mainWindow.webContents.on('dom-ready', () => {
+      mainWindow.webContents.executeJavaScript(`(() => {
+        if (document.getElementById('xtes-beta-badge')) return;
+        const b = document.createElement('div');
+        b.id = 'xtes-beta-badge';
+        b.textContent = 'BETA · ' + ${JSON.stringify(app.getVersion())};
+        b.style.cssText = 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+          'background:#ea580c;color:#fff;font:700 12px/1 system-ui,sans-serif;letter-spacing:.08em;' +
+          'padding:7px 11px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;user-select:none;';
+        document.body.appendChild(b);
+      })();`).catch(() => {});
+    });
+  }
+
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL)
       .catch(err => console.error('Failed to load main window URL:', err));
@@ -466,7 +565,7 @@ app.whenReady().then(() => {
   session.defaultSession.setSpellCheckerEnabled(true);
 
   // --- Auto-updater Logic (packaged builds only — Squirrel is not present in dev) ---
-  if (app.isPackaged) {
+  if (app.isPackaged && !IS_BETA) {
     const server = 'https://update.electronjs.org';
     const feedUrl = `${server}/${REPO_URL}/${process.platform}-${process.arch}/${app.getVersion()}`;
 
@@ -572,13 +671,13 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('generate-iogc-pdf', async (event, data) => {
+  ipcMain.handle('generate-iogc-pdf', async (event, data, options) => {
     if (!generateIogcPdf) return { success: false, error: 'IOGC PDF generation is not available in this build.' };
     const assetsDir = app.isPackaged
       ? path.join(process.resourcesPath, 'assets')
       : path.join(app.getAppPath(), 'assets');
     try {
-      const result = await generateIogcPdf(data, assetsDir);
+      const result = await generateIogcPdf(data, assetsDir, options || {});
       return { success: true, buffer: result.buffer, filename: result.filename };
     } catch (err) {
       console.error('IOGC PDF generation failed:', err);
@@ -613,37 +712,130 @@ app.whenReady().then(() => {
     });
 
     if (filePath) {
-      try {
-        fs.writeFileSync(filePath, data);
-        return { success: true, path: filePath };
-      } catch (err) {
-        console.error('Failed to save project file:', err);
-        return { success: false, error: err.message };
-      }
+      // On the server: the same write lock and checks as every other server save.
+      const onServer = await isNetworkPath(filePath).catch(() => false);
+      const written = onServer
+        ? await serverLinks.checkedWrite(filePath, data, { onProgress: saveProgressTo(event, filePath) })
+        : await safeWriteFile(filePath, data, saveProgressTo(event, filePath));
+      const result = await withNetworkFlag(written, filePath);
+      if (result.success && !onServer) serverLinks.noteFile(filePath, Buffer.from(data));
+      else saveLog(`save-as failed report=${logId(filePath)} code=${result.code || '-'}`);
+      return result.success ? { ...result, path: filePath } : result;
     }
     return { success: false };
   });
 
   // Write directly to a known path — no dialog. Used by quick save / autosave
   // when the user has already chosen a file location via Save As.
-  ipcMain.handle('write-to-file', async (event, data, filePath) => {
+  // Uses async fs so a slow/unresponsive network path stalls only this
+  // write, not the whole main process (writeFileSync would block every
+  // window and IPC call in the app until the OS gives up on the path).
+  ipcMain.handle('is-network-path', async (_event, filePath) => isNetworkPath(filePath).catch(() => false));
+
+  // AutoRecover snapshots and saves waiting for the server (see recoveryStore.mjs).
+  recovery.initRecoveryStore(app.getPath('userData'));
+  const guarded = (fn) => async (_event, ...args) => {
+    try { return await fn(...args); } catch (err) { console.error('Recovery store error:', err); return null; }
+  };
+  ipcMain.handle('recovery-save', guarded((id, meta, payload) => recovery.saveRecovery(id, meta, payload)));
+  ipcMain.handle('recovery-clear', guarded((id) => recovery.clearRecovery(id)));
+  ipcMain.handle('recovery-list', guarded(() => recovery.listRecovery()));
+  ipcMain.handle('recovery-read', guarded((id) => recovery.readRecovery(id)));
+  ipcMain.handle('pending-save', guarded((targetPath, meta, payload) => recovery.savePending(targetPath, meta, payload)));
+  ipcMain.handle('pending-clear', guarded((targetPath) => recovery.clearPending(targetPath)));
+  ipcMain.handle('pending-list', guarded(() => recovery.listPending()));
+  ipcMain.handle('pending-read', guarded((targetPath) => recovery.readPending(targetPath)));
+
+  // Move to server (see serverLinks.mjs).
+  serverLinks.initServerLinks(app.getPath('userData'));
+  versions.initVersions(app.getPath('userData'));
+  ipcMain.handle('link-get', (_e, p) => serverLinks.findLink(p));
+  ipcMain.handle('link-status', guarded((p) => serverLinks.linkStatus(p)));
+  ipcMain.handle('link-unlink', guarded((p) => serverLinks.unlink(p)));
+  ipcMain.handle('linked-save', async (event, p, data, force, meta) => {
+    try {
+      const t0 = Date.now();
+      const link = serverLinks.findLink(p);
+      const r = await serverLinks.linkedSave(p, data, { force: !!force, meta: meta || {}, onProgress: link ? saveProgressTo(event, link.serverPath) : undefined });
+      if (r.linked) {
+        saveLog(`linked save report=${logId(r.serverPath)} local=${r.local?.success ? 'ok' : 'FAILED'} server=${r.server}${r.busy ? ' (busy)' : ''}${r.paused ? ' (paused)' : ''} ms=${Date.now() - t0}`);
+        const pending = await recovery.readPending(r.serverPath).catch(() => null);
+        versions.prune(r.localPath, !!pending).catch(() => {});
+      }
+      return r;
+    } catch (err) { console.error('Linked save failed:', err); return { linked: true, local: { success: false, error: err.message } }; }
+  });
+  ipcMain.handle('move-to-server', async (event, localPath, targetPath, data, mode) => {
+    try {
+      const r = await serverLinks.moveToServer(localPath, targetPath, data, mode, saveProgressTo(event, targetPath));
+      saveLog(`move to server report=${logId(r.serverPath || targetPath)} result=${r.success ? 'ok' : r.exists ? 'name taken' : 'FAILED'}`);
+      return r;
+    }
+    catch (err) { console.error('Move to server failed:', err); return { success: false, error: err.message }; }
+  });
+  ipcMain.handle('link-relink', async (event, p, targetPath, data) => {
+    try { return await serverLinks.relink(p, targetPath, data, saveProgressTo(event, targetPath)); }
+    catch (err) { return { success: false, error: err.message }; }
+  });
+  ipcMain.handle('link-adopt', guarded((p, myData) => serverLinks.adoptServerVersion(p, myData)));
+  ipcMain.handle('link-all', () => serverLinks.allLinks().map(l => ({ localPath: l.localPath, serverPath: l.serverPath })));
+  ipcMain.handle('link-find-moved', guarded((p) => serverLinks.findMovedLocalCopy(p)));
+  ipcMain.handle('link-reconnect', guarded((oldLocal, newLocal) => serverLinks.reconnectLocalCopy(oldLocal, newLocal)));
+  ipcMain.handle('catch-up-now', guarded(() => catchUpNow(notifyCatchUp, { force: true, log: saveLog })));
+  ipcMain.handle('lock-acquire', guarded((p, force) => fileLock.acquireLock(p, !!force)));
+  ipcMain.handle('lock-release', guarded((p) => fileLock.releaseLock(p)));
+  ipcMain.handle('versions-list', guarded((p) => versions.listVersions(p)));
+  ipcMain.handle('versions-read', guarded((p, id) => versions.readVersion(p, id)));
+  ipcMain.handle('versions-storage', guarded(() => versions.storageUsed()));
+  ipcMain.handle('link-local-copy', guarded((serverPath, localPath, data) => serverLinks.createLocalCopy(serverPath, localPath, data)));
+  // Operational switch: pause every server write (kept across restarts).
+  const pauseFile = path.join(app.getPath('userData'), 'server-writes-paused');
+  serverLinks.setServerWritesPaused(fs.existsSync(pauseFile));
+  ipcMain.handle('server-writes-paused', () => serverLinks.serverWritesPaused());
+  ipcMain.handle('set-server-writes-paused', (_e, v) => {
+    try { if (v) fs.writeFileSync(pauseFile, String(Date.now())); else fs.rmSync(pauseFile, { force: true }); } catch { /* still applied for this session */ }
+    serverLinks.setServerWritesPaused(!!v);
+    saveLog(`server writes ${v ? 'PAUSED' : 'resumed'}`);
+    if (!v) catchUpNow(notifyCatchUp, { force: true, log: saveLog });
+    return serverLinks.serverWritesPaused();
+  });
+  ipcMain.handle('damaged-records', () => recovery.damagedRecords());
+  startCatchUp(notifyCatchUp, saveLog);
+  app.on('will-quit', () => fileLock.releaseAllLocks());
+  ipcMain.handle('choose-server-target', async (event, defaultPath, title, buttonLabel) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || BrowserWindow.getFocusedWindow();
+    const ext = path.extname(defaultPath || '').slice(1) || 'json';
+    const { filePath } = await dialog.showSaveDialog(win, {
+      title: title || 'Move to server — choose the server folder',
+      buttonLabel: buttonLabel || 'Move here',
+      defaultPath: resolveDialogPath(defaultPath),
+      filters: [{ name: 'Report', extensions: [ext] }],
+    });
+    return filePath || null;
+  });
+
+  ipcMain.handle('write-to-file', async (event, data, filePath, force) => {
     try {
       if (!filePath || !path.isAbsolute(filePath)) {
         return { success: false, error: 'Invalid file path' };
       }
-      fs.writeFileSync(filePath, data);
-      return { success: true };
+      // Checked write: stops if someone else changed the file since this laptop opened or saved it.
+      const r = await serverLinks.checkedWrite(filePath, data, { force: !!force, onProgress: saveProgressTo(event, filePath) });
+      if (!r.success) saveLog(`save failed report=${logId(filePath)} code=${r.code || 'error'}`);
+      else versions.prune(filePath, !!(await recovery.readPending(filePath).catch(() => null))).catch(() => {});
+      return await withNetworkFlag(r, filePath);
     } catch (err) {
       console.error('Failed to write project to file:', err);
       return { success: false, error: err.message };
     }
   });
 
-  ipcMain.handle('load-project', async (event, fileType) => {
+  // Show the Open dialog and read the chosen project file. Returns { data, path } or null.
+  async function pickProjectFile(fileType) {
     const window = BrowserWindow.getFocusedWindow();
     let filters = [];
 
-    if (fileType === 'plog') filters.push({ name: 'Photo Log Files', extensions: ['plog'] });
+    if (fileType === 'plog') filters.push({ name: 'Photo Log Files', extensions: ['plog', 'clog'] });
     else if (fileType === 'dfr') filters.push({ name: 'DFR Standard Files', extensions: ['dfr'] });
     else if (fileType === 'spdfr') filters.push({ name: 'SaskPower DFR Files', extensions: ['spdfr'] });
     else if (fileType === 'clog') filters.push({ name: 'Combine Logs Files', extensions: ['clog'] });
@@ -667,15 +859,21 @@ app.whenReady().then(() => {
         return null;
       }
       try {
-        const data = fs.readFileSync(chosenPath, 'utf-8');
-        return data;
+        const data = await fs.promises.readFile(chosenPath, 'utf-8');
+        serverLinks.noteFile(chosenPath, Buffer.from(data));
+        return { data, path: chosenPath };
       } catch (err) {
         console.error('Failed to read project file:', err);
         return null;
       }
     }
     return null;
-  });
+  }
+
+  // Older callers get just the text.
+  ipcMain.handle('load-project', async (event, fileType) => (await pickProjectFile(fileType))?.data ?? null);
+  // Text plus where it came from, so later saves go back to the same file.
+  ipcMain.handle('load-project-file', async (event, fileType) => pickProjectFile(fileType));
 
   ipcMain.handle('read-file', async (event, filePath) => {
     // Security: validate type, require absolute path, and check extension allowlist.
@@ -694,11 +892,37 @@ app.whenReady().then(() => {
 
     try {
       const data = fs.readFileSync(filePath, 'utf-8');
+      serverLinks.noteFile(filePath, Buffer.from(data));
       return { success: true, data, path: filePath };
     } catch (err) {
       console.error('Failed to read file:', err);
       return { success: false, error: err.message };
     }
+  });
+
+  // Used by Data Management's "broken links" scan — checks whether a
+  // Recent Projects file path still exists on disk without reading it.
+  ipcMain.handle('check-path-exists', async (event, filePath) => {
+    if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) return false;
+    try {
+      await fs.promises.access(filePath, fs.constants.F_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('show-item-in-folder', (event, filePath) => {
+    if (!filePath || typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+      return { success: false, error: 'Invalid path' };
+    }
+    shell.showItemInFolder(filePath);
+    return { success: true };
+  });
+
+  ipcMain.handle('open-user-data-folder', () => {
+    shell.openPath(app.getPath('userData'));
+    return { success: true };
   });
 
   ipcMain.handle('print-pdf', async (event, data) => {
@@ -805,13 +1029,8 @@ app.whenReady().then(() => {
     });
 
     if (filePath) {
-      try {
-        fs.writeFileSync(filePath, Buffer.from(data));
-        return { success: true, path: filePath };
-      } catch (err) {
-        console.error('Failed to save PDF file:', err);
-        return { success: false, error: err.message };
-      }
+      const result = await safeWriteFile(filePath, Buffer.from(data), undefined, { allowInPlace: true }); // export, not a report
+      return result.success ? { ...result, path: filePath } : result;
     }
     return { success: false };
   });
@@ -825,13 +1044,8 @@ app.whenReady().then(() => {
     });
 
     if (filePath) {
-        try {
-            fs.writeFileSync(filePath, Buffer.from(data));
-            return { success: true, path: filePath };
-        } catch (err) {
-            console.error('Failed to save zip file:', err);
-            return { success: false, error: err.message };
-        }
+        const result = await safeWriteFile(filePath, Buffer.from(data), undefined, { allowInPlace: true }); // export, not a report
+        return result.success ? { ...result, path: filePath } : result;
     }
     return { success: false };
   });
@@ -842,9 +1056,10 @@ app.whenReady().then(() => {
       title: 'Import Photos from Files',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'All Project Files', extensions: ['plog', 'dfr', 'spdfr', 'json', 'clog', 'iogc'] },
+        { name: 'All Project Files', extensions: ['plog', 'dfr', 'spdfr', 'json', 'clog', 'iogc', 'pdf'] },
         { name: 'Photo Log Files', extensions: ['plog', 'clog'] },
         { name: 'DFR Files', extensions: ['dfr', 'spdfr'] },
+        { name: 'DFR PDFs', extensions: ['pdf'] },
         { name: 'IOGC Files', extensions: ['iogc'] },
         { name: 'JSON files', extensions: ['json'] },
         { name: 'All Files', extensions: ['*'] }
@@ -856,12 +1071,16 @@ app.whenReady().then(() => {
         const filesContent = filePaths.map(filePath => {
           // Verify file extensions even for bulk load
           const ext = path.extname(filePath).toLowerCase();
+          // PDFs are allowed only here (photo import), not for opening projects
+          if (ext === '.pdf') {
+            return 'data:application/pdf;base64,' + fs.readFileSync(filePath).toString('base64');
+          }
           if (!ALLOWED_EXTENSIONS.includes(ext)) {
              throw new Error("Unauthorized file type selected");
           }
           return fs.readFileSync(filePath, 'utf-8');
         });
-        return { success: true, data: filesContent };
+        return { success: true, data: filesContent, names: filePaths.map(p => path.basename(p)) };
       } catch (err) {
         console.error('Failed to read project files:', err);
         return { success: false, error: err.message };

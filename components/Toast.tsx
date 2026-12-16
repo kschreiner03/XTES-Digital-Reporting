@@ -16,4 +16,9 @@ export const toast = (message: string, type: ToastType = 'success') => {
     else sonnerToast.success(message);
 };
 
+/** Toast with a single action button, e.g. Undo. */
+export const toastWithAction = (message: string, actionLabel: string, onAction: () => void) => {
+    sonnerToast.success(message, { action: { label: actionLabel, onClick: onAction }, duration: 8000 });
+};
+
 export { Toaster as ToastContainer };

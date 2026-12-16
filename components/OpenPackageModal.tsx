@@ -17,7 +17,7 @@ const EXT_TO_TYPE: Record<string, AppType> = {
     plog: 'photoLog',
     dfr: 'dfrStandard',
     spdfr: 'dfrSaskpower',
-    clog: 'combinedLog',
+    clog: 'photoLog',
     iogc: 'iogcLeaseAudit',
 };
 

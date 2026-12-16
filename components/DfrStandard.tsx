@@ -8,6 +8,7 @@ import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy, arrayMove } from '@dnd-kit/sortable';
 import { AppType } from '../App';
 import { storeImage, retrieveImage, deleteImage, revokeImageUrl, storeProject, deleteProject, deleteThumbnail, storeThumbnail, retrieveProject } from './db';
+import { embedImagesForFile, ImageNotEmbeddableError, countMissingImages } from './embedImages';
 import { generateProjectThumbnail } from './thumbnailUtils';
 import { safeSet } from './safeStorage';
 import { SpecialCharacterPalette } from './SpecialCharacterPalette';
@@ -20,7 +21,14 @@ import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import SafeImage, { getAssetUrl } from './SafeImage';
 import { toast } from './Toast';
+import { useProjectSave } from './save/useProjectSave';
+import UnsavedChangesDialog from './save/UnsavedChangesDialog';
 import { perfMark, perfMeasure } from './perf';
+import { useWorkspaceGuard, confirmReplaceWorkspace, fileNameOf } from './workspaceGuard';
+import { rememberFilePath, openProjectFile, moveFilePath } from './projectFilePath';
+import { CalendarPlus } from 'lucide-react';
+import { sameDay, askDateChange, askNextDay, siblingPath } from './dayGuard';
+import { usePhotoGallery } from './photoImport/usePhotoGallery';
 
 const dfrPlaceholders = {
     header: {
@@ -115,6 +123,7 @@ const addRecentProject = async (
             const identifier = `${projectInfo.type}-${projectInfo.name}-${projectInfo.projectNumber}`;
             const old = recentProjects.find(p => `${p.type}-${p.name}-${p.projectNumber}` === identifier);
             if (old) {
+                moveFilePath(old.timestamp, timestamp); // keep the link to its saved file
                 deleteProject(old.timestamp).catch(() => {});
                 deleteThumbnail(old.timestamp).catch(() => {});
             }
@@ -153,6 +162,8 @@ const autoCropImage = (imageUrl: string): Promise<string> => {
         const img = new Image();
         img.onerror = () => resolve(imageUrl);
         img.onload = () => {
+            // Already the app's own format (1024×768 JPEG): keep the exact bytes, don't compress again.
+            if (img.naturalWidth === 1024 && img.naturalHeight === 768 && /^data:image\/jpe?g/i.test(imageUrl)) { resolve(imageUrl); return; }
             const canvas = document.createElement('canvas');
             const ctx = canvas.getContext('2d');
             if (!ctx) {
@@ -390,41 +401,51 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
     const [statusMessage, setStatusMessage] = useState('');
     const [openComments, setOpenComments] = useState<Set<string>>(new Set());
     const [zoomLevel, setZoomLevel] = useState(100);
-    const [isDirty, setIsDirty] = useState(false);
     const [showUnsavedModal, setShowUnsavedModal] = useState(false);
     const [showFirstSaveModal, setShowFirstSaveModal] = useState(false);
     const [firstSaveHeader, setFirstSaveHeader] = useState({ proponent: '', projectName: '', location: '', date: '', projectNumber: '' });
-    const AUTOSAVE_INTERVAL_KEY = 'xtec_autosave_interval';
-    const [autosaveEnabled, setAutosaveEnabled] = useState(initialData?.timestamp != null);
-    const [autosaveIntervalMs, setAutosaveIntervalMs] = useState(() => parseInt(localStorage.getItem(AUTOSAVE_INTERVAL_KEY) || '30') * 1000);
     const [showMoreMenu, setShowMoreMenu] = useState(false);
     const moreMenuRef = useRef<HTMLDivElement>(null);
     const quickSaveRef = useRef<() => Promise<void>>();
     const saveProjectRef = useRef<() => Promise<void>>();
     const savePdfRef = useRef<() => void>();
-    const savedFilePathRef = useRef<string | null>((() => {
-        const direct = (initialData as any)?.filePath ?? null;
-        if (direct) return direct;
-        const ts = initialData?.timestamp;
-        if (!ts) return null;
-        try { const m = JSON.parse(localStorage.getItem('xtec_file_paths') ?? '{}'); return m[String(ts)] ?? null; } catch { return null; }
-    })());
     const photosDataRef = useRef(photosData);
-    const [fileSynced, setFileSynced] = useState<boolean | null>(savedFilePathRef.current ? true : null);
-    const [isSyncing, setIsSyncing] = useState(false);
-    const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
-    const [justSaved, setJustSaved] = useState(false);
-    const justSavedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     photosDataRef.current = photosData;
-    const projectTimestampRef = useRef<number | null>(initialData?.timestamp ?? null);
-    const isSavingRef = useRef(false);
-    const pendingSyncRef = useRef(false);
-    const [serverSyncStatus, setServerSyncStatus] = useState<'synced' | 'pending'>('synced');
-    const performSaveCallbackRef = useRef<() => Promise<void>>(async () => {});
-    const isDirtyRef = useRef(isDirty);
-    isDirtyRef.current = isDirty;
-    const autosaveEnabledRef = useRef(autosaveEnabled);
-    autosaveEnabledRef.current = autosaveEnabled;
+    // imageUrl -> IndexedDB id already stored this session, so saves don't re-copy every photo
+    const storedImageIdsRef = useRef(new Map<string, string>());
+    // Saving: the same flow as every other editor (see save/useProjectSave).
+    // The snapshot is the header (the first-save form can supply a new one); body and photos are current.
+    const sanitizeName = (s: string) => s.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
+    const save = useProjectSave<DfrHeaderData>({
+        label: 'DFR',
+        appType: 'dfrStandard',
+        projectKey: hd => hd.projectNumber,
+        title: hd => [hd.projectName || 'Untitled DFR', hd.date].filter(Boolean).join(' – '),
+        initialData,
+        initialDate: (initialData as any)?.headerData?.date ?? null,
+        getSnapshot: () => headerData,
+        getDate: hd => hd.date,
+        buildFile: async hd => {
+            const photosForExport = (await embedImagesForFile(photosDataRef.current)).map(({ imageId, ...p }: any) => p);
+            return JSON.stringify({ headerData: hd, bodyData, photosData: photosForExport });
+        },
+        fileName: hd => `${sanitizeName(hd.projectName || 'project')}_${formatDateForFilename(hd.date)}.dfr`,
+        updateRecent: async (hd, _path, ts) => {
+            const stateForRecent = await prepareStateForRecentProjectStorage();
+            const formattedDate = formatDateForRecentProject(hd.date);
+            const projectName = `${hd.projectName || 'Untitled DFR'}${formattedDate ? ` - ${formattedDate}` : ''}`;
+            return addRecentProject({ ...stateForRecent, headerData: { ...stateForRecent.headerData, ...hd } }, {
+                type: 'dfrStandard', name: projectName, projectNumber: hd.projectNumber, proponent: hd.proponent, date: hd.date,
+            }, ts);
+        },
+        watch: [headerData, bodyData, photosData],
+    });
+    const {
+        isDirty, setIsDirty, isDirtyRef, autosaveEnabled, setAutosaveEnabled, autosaveIntervalMs, setAutosaveIntervalMs,
+        fileSynced, setFileSynced, isSyncing, lastSyncedAt, setLastSyncedAt, justSaved, serverSyncStatus, setServerSyncStatus,
+        savedFilePathRef, projectTimestampRef, fileDateRef, detachedRef, isSavingRef, pendingSyncRef,
+    } = save;
+    useWorkspaceGuard(headerData.projectName || '', isDirty);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const batchInputRef = useRef<HTMLInputElement>(null);
     const isDownloadingRef = useRef(false);
@@ -688,9 +709,24 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
         }
     };
 
-     const parseAndLoadProject = async (fileContent: string) => {
+    /** After File > Open: later saves go back to that file (or ask, if its location is unknown). */
+    const adoptOpenedFile = (ts: number | null | undefined, filePath: string | null, date: string | null = null) => {
+        fileDateRef.current = date;
+        detachedRef.current = false;
+        savedFilePathRef.current = filePath;
+        setFileSynced(filePath ? true : null);
+        if (ts) projectTimestampRef.current = ts;
+        rememberFilePath(ts, filePath);
+        setIsDirty(false);
+    };
+
+     const parseAndLoadProject = async (fileContent: string, filePath: string | null = null) => {
         try {
             const projectData = JSON.parse(fileContent);
+            {
+                const missing = countMissingImages(projectData?.photosData ?? []);
+                if (missing) toast(`${missing} photo${missing === 1 ? ' in this file was' : 's in this file were'} saved without ${missing === 1 ? 'its image' : 'their images'} by an older version. Re-attach ${missing === 1 ? 'it' : 'them'}, or open the report from Recent Projects if it's there, then save again.`, 'error');
+            }
             const { headerData: loadedHeader, bodyData: loadedBody, textData: loadedText, photosData: loadedPhotos } = projectData;
 
             if (loadedHeader && (loadedBody || loadedText) && loadedPhotos && Array.isArray(loadedPhotos)) {
@@ -766,13 +802,14 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
                 const projectName = `${loadedHeaderWithDefaults.projectName || 'Untitled DFR'}${dateSuffix}`;
 
                 const stateForRecent = { headerData: loadedHeaderWithDefaults, bodyData: finalBodyData, photosData: hydratedPhotos };
-                await addRecentProject(stateForRecent, {
+                const openedTs = await addRecentProject(stateForRecent, {
                     type: 'dfrStandard',
                     name: projectName,
                     projectNumber: loadedHeaderWithDefaults.projectNumber,
                     proponent: loadedHeaderWithDefaults.proponent,
                     date: loadedHeaderWithDefaults.date,
                 });
+                adoptOpenedFile(openedTs, filePath, loadedHeaderWithDefaults.date ?? null);
             } else {
                 alert('Invalid project file format.');
             }
@@ -1172,6 +1209,9 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
         setIsDirty(true); if (savedFilePathRef.current) setFileSynced(false);
     }, []);
 
+    const photoGallery = usePhotoGallery({ photosDataRef, setPhotosData, renumberPhotos,
+        onChanged: () => { setIsDirty(true); if (savedFilePathRef.current) setFileSynced(false); } });
+
     const handlePhotoDragEnd = (event: DragEndEvent) => {
         const { active, over } = event;
         if (active.id !== over?.id) {
@@ -1186,13 +1226,18 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
     const photosForStorage = await Promise.all(
         photosData.map(async (photo) => {
             if (photo.imageUrl) {
+                const cachedId = storedImageIdsRef.current.get(photo.imageUrl);
                 const imageId =
-                    photo.imageId ||
+                    photo.imageId || cachedId ||
                     `${headerData.projectNumber || 'proj'}-${photo.id}-${Date.now()}`;
 
                 // IndexedDB is optional cache — failure should not break save
                 try {
-                    await storeImage(imageId, photo.imageUrl);
+                    // blob: URLs were loaded from IndexedDB, so they're already stored
+                    if (!cachedId && !photo.imageUrl.startsWith('blob:')) {
+                        await storeImage(imageId, photo.imageUrl);
+                        storedImageIdsRef.current.set(photo.imageUrl, imageId);
+                    }
                 } catch (e) {
                     console.warn('Failed to cache image in IndexedDB', e);
                 }
@@ -1210,105 +1255,45 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
         return { headerData, bodyData, photosData: photosForStorage };
     };
 
-    const performSave = async (hd = headerData) => {
-        if (isSavingRef.current) return;
-        isSavingRef.current = true;
-        setIsSyncing(true);
-        try {
-            const photosForExport = photosDataRef.current.map(({ imageId, ...p }: any) => p);
-            const filePayload = JSON.stringify({ headerData: hd, bodyData, photosData: photosForExport });
-            let filePath = savedFilePathRef.current;
-
-            if (!filePath) {
-                const sanitize = (s: string) => s.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
-                const fname = `${sanitize(hd.projectName || 'project')}_${formatDateForFilename(hd.date)}.dfr`;
-                // @ts-ignore
-                const result = await window.electronAPI?.saveProject?.(filePayload, fname);
-                if (!result?.path) return;
-                filePath = result.path;
-                savedFilePathRef.current = filePath;
-            } else {
-                // @ts-ignore
-                if ((window as any).electronAPI?.writeToFile) {
-                    const writeResult = await (window as any).electronAPI.writeToFile(filePayload, filePath);
-                    if (writeResult && !writeResult.success) {
-                        throw new Error(writeResult.error || 'Could not write to file');
-                    }
-                } else {
-                    // Fallback if handler not yet loaded (restart app to get write-to-file)
-                    // @ts-ignore
-                    await window.electronAPI?.saveProject?.(filePayload, filePath);
-                }
-            }
-
-            const persistPath = (ts: number | string | null | undefined, path: string) => {
-                if (!ts || !path) return;
-                try { const m=JSON.parse(localStorage.getItem('xtec_file_paths')?? '{}'); m[String(ts)]=path; localStorage.setItem('xtec_file_paths',JSON.stringify(m)); } catch {}
-            };
-            persistPath(projectTimestampRef.current ?? (initialData as any)?.timestamp, filePath!);
-
-            try {
-            const stateForRecent = await prepareStateForRecentProjectStorage();
-            const formattedDate = formatDateForRecentProject(hd.date);
-            const dateSuffix = formattedDate ? ` - ${formattedDate}` : '';
-            const projectName = `${hd.projectName || 'Untitled DFR'}${dateSuffix}`;
-            const savedTs = await addRecentProject({ ...stateForRecent, headerData: { ...stateForRecent.headerData, ...hd } }, {
-                type: 'dfrStandard', name: projectName, projectNumber: hd.projectNumber, proponent: hd.proponent, date: hd.date,
-            }, projectTimestampRef.current ?? undefined);
-            if (savedTs) { projectTimestampRef.current = savedTs; persistPath(savedTs, filePath!); }
-
-            } catch (recentsErr) {
-                console.warn('Recent projects update failed (file was saved):', recentsErr);
-            }
-
-            setIsDirty(false);
-            pendingSyncRef.current = false;
-            setServerSyncStatus('synced');
-            setFileSynced(true);
-            setAutosaveEnabled(true);
-            setLastSyncedAt(new Date());
-            setJustSaved(true);
-            if (justSavedTimeoutRef.current) clearTimeout(justSavedTimeoutRef.current);
-            justSavedTimeoutRef.current = setTimeout(() => setJustSaved(false), 2500);
-            toast('Saved ✓');
-        } catch (e) {
-            console.error('Save failed:', e);
-            if (savedFilePathRef.current) {
-                pendingSyncRef.current = true;
-                setServerSyncStatus('pending');
-            } else {
-                toast(`Save failed — ${e instanceof Error ? e.message : 'please try again.'}`, 'error');
-            }
-        } finally {
-            isSavingRef.current = false;
-            setIsSyncing(false);
-        }
-    };
-    performSaveCallbackRef.current = () => performSave();
-    useEffect(() => {
-        const id = setInterval(() => {
-            if (pendingSyncRef.current && savedFilePathRef.current && !isSavingRef.current) {
-                performSaveCallbackRef.current();
-            }
-        }, 30_000);
-        return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    const performSave = (hd?: DfrHeaderData) => save.performSave(hd);
 
     const handleQuickSave = async () => {
-        if (isSavingRef.current) return;
         if (!headerData.projectName.trim() && !headerData.projectNumber?.trim() && !savedFilePathRef.current) {
             setFirstSaveHeader({ proponent: headerData.proponent, projectName: headerData.projectName, location: headerData.location, date: headerData.date, projectNumber: headerData.projectNumber });
             setShowFirstSaveModal(true);
             return;
         }
-        await performSave();
+        await save.manualSave();
     };
 
     const handleConfirmFirstSave = async () => {
         setShowFirstSaveModal(false);
         setHeaderData(h => ({ ...h, ...firstSaveHeader }));
         await performSave({ ...headerData, ...firstSaveHeader } as any);
+    };
+    /** New report for another day, copied from this one. This day's file is left as it is. */
+    const handleStartNextDay = async () => {
+        const r = await askNextDay(headerData.date, [{ id: 'notes', label: 'Daily notes & activities', hint: 'Activities, weather, communication… to edit instead of retyping', defaultOn: true }, { id: 'photos', label: 'Photos', hint: 'Usually each day has its own', defaultOn: false }]);
+        if (!r) return;
+        // Unsaved edits belong to this day: save them to its file first.
+        if (isDirtyRef.current && savedFilePathRef.current && (!fileDateRef.current?.trim() || sameDay(fileDateRef.current, headerData.date))) {
+            await save.manualSave();
+            if (pendingSyncRef.current && !save.heldRef.current) { toast("Couldn't save today's changes first, so the next day wasn't started. Check the file is reachable and try again.", 'error'); return; }
+        }
+        setHeaderData(h => ({ ...h, date: r.date }));
+        if (!r.keep.has('notes')) setBodyData({ generalActivity: '', locationActivities: [], communication: '', weatherAndGroundConditions: '', environmentalProtection: '', wildlifeObservations: '', furtherRestoration: '', comments: {} });
+        if (!r.keep.has('photos')) setPhotosData([]);
+        savedFilePathRef.current = null;
+        projectTimestampRef.current = null;
+        fileDateRef.current = null;
+        detachedRef.current = true;
+        pendingSyncRef.current = false;
+        setServerSyncStatus('synced');
+        setLastSyncedAt(null);
+        setFileSynced(null);
+        setAutosaveEnabled(false);
+        setIsDirty(true);
+        toast(`New report for ${r.date}. Press Save to save it as its own file.`);
     };
     quickSaveRef.current = handleQuickSave;
 
@@ -1320,6 +1305,8 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
 
     useEffect(() => {
         if (!(initialData as any)?.newDay) return;
+        fileDateRef.current = null;
+        detachedRef.current = true;
         const todayStr = new Date().toLocaleDateString('en-CA', { year:'numeric', month:'long', day:'numeric' });
         setHeaderData(h => ({ ...h, date: todayStr }));
         savedFilePathRef.current = null;
@@ -1329,47 +1316,7 @@ const DfrStandard = ({ onBack, onBackDirect, initialData }: DfrStandardProps): R
         setIsDirty(true);
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const handleSaveProject = async () => {
-        // Save As — always shows dialog so user can change location
-        if (isSavingRef.current) return;
-        isSavingRef.current = true;
-        try {
-            const photosForExport = photosData.map(({ imageId, ...photo }) => photo);
-            const stateForFileExport = { headerData, bodyData, photosData: photosForExport };
-            const sanitize = (name: string) => name.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
-            const formattedFilenameDate = formatDateForFilename(headerData.date);
-            const sanitizedProjectName = sanitize(headerData.projectName);
-            const filename = `${sanitizedProjectName || 'project'}_${formattedFilenameDate}.dfr`;
-            // @ts-ignore
-            if (window.electronAPI) {
-                // @ts-ignore
-                const result = await window.electronAPI.saveProject(JSON.stringify(stateForFileExport), savedFilePathRef.current || filename);
-                if ((result as any)?.path) {
-                    savedFilePathRef.current = (result as any).path;
-                    projectTimestampRef.current = null; // detach from old entry — next save creates a new one
-                    setIsDirty(false);
-                    setFileSynced(true);
-                    setAutosaveEnabled(true);
-                    setLastSyncedAt(new Date());
-                    setJustSaved(true);
-                    if (justSavedTimeoutRef.current) clearTimeout(justSavedTimeoutRef.current);
-                    justSavedTimeoutRef.current = setTimeout(() => setJustSaved(false), 2500);
-                    toast('Saved ✓');
-                }
-            } else {
-                const blob = new Blob([JSON.stringify(stateForFileExport)], { type: 'application/json;charset=utf-8;' });
-                const link = document.createElement('a');
-                link.href = URL.createObjectURL(blob);
-                link.setAttribute('download', filename);
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                URL.revokeObjectURL(link.href);
-            }
-        } finally {
-            isSavingRef.current = false;
-        }
-    };
+    const handleSaveProject = () => save.saveAs();
 
     const handleDownloadPhotos = useCallback(async () => {
         if (isDownloadingRef.current) return;
@@ -1532,17 +1479,6 @@ Description: ${photo.description || 'N/A'}
         return () => window.removeEventListener('xtec-request-project-data', handlePackageRequest);
     }, [headerData, bodyData, photosData]);
 
-    useEffect(() => () => { if (justSavedTimeoutRef.current) clearTimeout(justSavedTimeoutRef.current); }, []);
-
-    // Autosave at configured interval when dirty
-    useEffect(() => {
-        const interval = setInterval(() => {
-            if (isDirtyRef.current && autosaveEnabledRef.current) {
-                quickSaveRef.current?.();
-            }
-        }, autosaveIntervalMs);
-        return () => clearInterval(interval);
-    }, [autosaveIntervalMs]);
 
     useEffect(() => {
         if (!showMoreMenu) return;
@@ -1566,7 +1502,7 @@ Description: ${photo.description || 'N/A'}
         if (!file) return;
 
         const fileContent = await file.text();
-        await parseAndLoadProject(fileContent);
+        if (await confirmReplaceWorkspace(file.name)) await parseAndLoadProject(fileContent);
        
         if (event.target) {
             event.target.value = '';
@@ -1577,9 +1513,9 @@ Description: ${photo.description || 'N/A'}
         // @ts-ignore
         if (window.electronAPI) {
             // @ts-ignore
-            const fileContent = await window.electronAPI.loadProject('dfr');
-            if (fileContent) {
-                await parseAndLoadProject(fileContent);
+            const picked = await openProjectFile('dfr');
+            if (picked && await confirmReplaceWorkspace(fileNameOf(picked.path))) {
+                await parseAndLoadProject(picked.data, picked.path);
             }
         } else {
             fileInputRef.current?.click();
@@ -1675,13 +1611,15 @@ Description: ${photo.description || 'N/A'}
         const dateSuffix = formattedDate ? ` - ${formattedDate}` : '';
         const projectName = `${headerData.projectName || 'Untitled DFR'}${dateSuffix}`;
 
-        await addRecentProject(stateForSaving, {
+        const pdfSameDay = !savedFilePathRef.current || !fileDateRef.current?.trim() || sameDay(fileDateRef.current, headerData.date);
+        const pdfTs = await addRecentProject(stateForSaving, {
             type: 'dfrStandard',
             name: projectName,
             projectNumber: headerData.projectNumber,
             proponent: headerData.proponent,
             date: headerData.date,
-        });
+        }, pdfSameDay ? projectTimestampRef.current ?? undefined : undefined);
+        if (pdfTs && pdfSameDay) { projectTimestampRef.current = pdfTs; rememberFilePath(pdfTs, savedFilePathRef.current); }
 
         perfMark('pdf-gen-start');
         const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'letter' });
@@ -2371,6 +2309,14 @@ Description: ${photo.description || 'N/A'}
                                     <span className="flex items-center gap-1 text-[11px] text-amber-500 dark:text-amber-400">
                                         <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/></svg>
                                         <span>Saved locally · syncing</span>
+                                        <button
+                                            type="button"
+                                            onClick={handleSaveProject}
+                                            title="Redirect saving to a different file location"
+                                            className="underline decoration-dotted hover:text-amber-600 dark:hover:text-amber-300"
+                                        >
+                                            Save As…
+                                        </button>
                                     </span>
                                 ) : lastSyncedAt ? (
                                     <span className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
@@ -2400,6 +2346,19 @@ Description: ${photo.description || 'N/A'}
                                             className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
                                             <SaveIcon color="currentColor" className="w-4 h-4 shrink-0 text-gray-400" />
                                             Save As…
+                                        </button>
+                                        <button onClick={() => { setShowMoreMenu(false); save.moveToServer(); }} title="Put this report on the server; a local copy stays on this PC for offline work"
+                                            className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                            <svg className="w-4 h-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 16V8m0 0l-3 3m3-3l3 3M6.5 19h11a4.5 4.5 0 00.9-8.91A6 6 0 006.6 9.1 5 5 0 006.5 19z"/></svg> Move to server…
+                                        </button>
+                                        <button onClick={() => { setShowMoreMenu(false); save.showVersionHistory(); }} title="Earlier saved versions of this report, kept on this PC"
+                                            className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                            <svg className="w-4 h-4 shrink-0 text-gray-400" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 2m6-2a9 9 0 11-3-6.7M21 4v4h-4"/></svg> Version history…
+                                        </button>
+                                        <button onClick={() => { setShowMoreMenu(false); handleStartNextDay(); }} title="Copy this report for a new date; this day's file stays as it is"
+                                            className="w-full text-left px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-[#007D8C]/5 dark:hover:bg-[#007D8C]/10 flex items-center gap-2.5 transition-colors">
+                                            <CalendarPlus className="w-4 h-4 shrink-0 text-gray-400" aria-hidden />
+                                            Start next day…
                                         </button>
                                         <div className="my-1 border-t border-gray-100 dark:border-white/5" />
                                         <button onClick={() => { setShowMoreMenu(false); handleSavePdf(); }}
@@ -2552,6 +2511,9 @@ Description: ${photo.description || 'N/A'}
 
                     <h2 className="text-3xl font-bold text-gray-700 dark:text-white text-center">Photographic Log</h2>
                     
+                    {photoGallery.viewBar(photosData.length)}
+                    {photoGallery.gallery(photosData)}
+                    <div className={photoGallery.viewMode === 'gallery' ? 'hidden' : undefined}>
                     <DndContext collisionDetection={closestCenter} onDragEnd={handlePhotoDragEnd}>
                       <SortableContext items={photosData.map(p => p.id)} strategy={verticalListSortingStrategy}>
                         {photosData.map((photo, index) => (
@@ -2594,6 +2556,7 @@ Description: ${photo.description || 'N/A'}
                         ))}
                       </SortableContext>
                     </DndContext>
+                    </div>
 
                     <div className="mt-8 flex flex-col items-center gap-3">
                         <div className="flex items-center gap-3 flex-wrap justify-center">
@@ -2818,43 +2781,29 @@ Description: ${photo.description || 'N/A'}
             )}
 
             {showUnsavedModal && (
-                <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[200]">
-                    <div className="bg-white dark:bg-[#1c1c1e] p-6 rounded-xl shadow-2xl text-center relative max-w-md">
-                        <h3 className="text-base font-semibold mb-2 text-gray-800 dark:text-white">Unsaved Changes</h3>
-                        <p className="text-gray-600 dark:text-gray-400 mb-5">
-                            You have unsaved changes. Are you sure you want to leave? Your changes will be lost.
-                        </p>
-                        <div className="flex justify-center gap-3">
-                            <button
-                                onClick={() => {
-                                    setShowUnsavedModal(false);
-                                    if (pendingCloseRef.current) {
-                                        pendingCloseRef.current = false;
-                                        // @ts-ignore
-                                        window.electronAPI?.cancelClose();
-                                    }
-                                }}
-                                className="px-5 py-2 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-white font-semibold rounded-lg transition"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setShowUnsavedModal(false);
-                                    if (pendingCloseRef.current) {
-                                        // @ts-ignore
-                                        window.electronAPI?.confirmClose();
-                                    } else {
-                                        (onBackDirect ?? onBack)();
-                                    }
-                                }}
-                                className="px-5 py-2 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg transition"
-                            >
-                                Leave Without Saving
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <UnsavedChangesDialog
+                    closingApp={pendingCloseRef.current}
+                    onSave={() => handleQuickSave()}
+                    isDirty={() => isDirtyRef.current}
+                    onCancel={() => {
+                        setShowUnsavedModal(false);
+                        if (pendingCloseRef.current) {
+                            pendingCloseRef.current = false;
+                            // @ts-ignore
+                            window.electronAPI?.cancelClose();
+                        }
+                    }}
+                    onDiscard={() => {
+                        save.discardRecovery();
+                        setShowUnsavedModal(false);
+                        if (pendingCloseRef.current) {
+                            // @ts-ignore
+                            window.electronAPI?.confirmClose();
+                        } else {
+                            (onBackDirect ?? onBack)();
+                        }
+                    }}
+                />
             )}
         </div>
     );

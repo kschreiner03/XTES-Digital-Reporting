@@ -8,8 +8,12 @@
     "dev": "vite",
     "start": "electron-forge start",
     "build": "tsc && vite build",
+    "test": "vitest run",
+    "flags:compare": "node scripts/flags-compare/compare.mjs",
+    "flags:review": "node scripts/flags-compare/review.mjs",
     "bundle:iogc": "esbuild IogcPdfGeneratorNode.js --bundle --platform=node --outfile=IogcPdfGeneratorNode.bundle.js --external:electron --external:fs --external:path --external:os",
     "make": "npm run bundle:iogc && electron-forge make",
+    "package:beta": "npm run bundle:iogc && cross-env BETA_BUILD=true electron-forge package",
     "make:nisis": "npm run bundle:iogc && cross-env NISIS_BUILD=true electron-forge package && electron-builder --prepackaged \"out/NISIS Digital Reporting-win32-x64\" --config electron-builder.nisis.json",
     "make:mac": "electron-forge make --platform=darwin --arch=universal",
     "publish": "electron-forge publish"
@@ -29,6 +33,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-tooltip": "^1.2.8",
+    "atomically": "2.1.1",
     "idb": "^8.0.0",
     "jspdf": "^4.2.0",
     "jszip": "^3.10.1",
@@ -68,6 +73,7 @@
     "postcss": "^8.4.35",
     "tailwindcss": "^3.4.19",
     "typescript": "^5.2.2",
-    "vite": "^7.3.1"
+    "vite": "^7.3.1",
+    "vitest": "^4.1.12"
   }
 }

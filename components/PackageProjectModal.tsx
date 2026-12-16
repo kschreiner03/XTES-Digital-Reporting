@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import JSZip from 'jszip';
+import { ServerBehindNotice } from './save/saveStatus';
 
 interface Props {
     onClose: () => void;
@@ -94,6 +95,7 @@ const PackageProjectModal: React.FC<Props> = ({ onClose }) => {
         <div className="fixed inset-0 z-[200] bg-black/50 flex items-center justify-center">
             <div className="bg-white dark:bg-gray-800 rounded-2xl p-8 w-80 flex flex-col items-center gap-4 shadow-2xl">
                 <h2 className="text-lg font-bold text-gray-800 dark:text-white">Package Project</h2>
+                <ServerBehindNotice />
                 {(status === 'waiting' || status === 'packing') && (
                     <div className="h-8 w-8 rounded-full border-4 border-[#007D8C] border-t-transparent animate-spin" />
                 )}

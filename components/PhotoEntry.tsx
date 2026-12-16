@@ -332,6 +332,7 @@ const PhotoEntry: React.FC<PhotoEntryProps> = ({
               <>
                 <img
                   src={data.imageUrl}
+                  loading="lazy"
                   decoding="async"
                   className="absolute inset-0 w-full h-full object-contain pointer-events-none"
                 />

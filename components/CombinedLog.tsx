@@ -8,6 +8,7 @@ import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy, arrayMove } from '@dnd-kit/sortable';
 import { AppType } from '../App';
 import { storeImage, retrieveImage, deleteImage, revokeImageUrl, storeProject, deleteProject, deleteThumbnail, storeThumbnail, retrieveProject } from './db';
+import { embedImagesForFile, ImageNotEmbeddableError, countMissingImages } from './embedImages';
 import { generateProjectThumbnail } from './thumbnailUtils';
 import { safeSet } from './safeStorage';
 import { SpecialCharacterPalette } from './SpecialCharacterPalette';
@@ -17,8 +18,13 @@ import { RecentProject } from './LandingPage';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import SafeImage, { getAssetUrl } from './SafeImage';
-import { toast } from './Toast';
+import { toast, toastWithAction } from './Toast';
+import { markPendingSave, clearPendingSave, takeStalePendingWarning } from './pendingSaveTracker';
 import { perfMark, perfMeasure } from './perf';
+import AsBuiltPhotoBrowser from './AsBuiltPhotoBrowser';
+import { mapPool, urlToBlob, hashBlob, analyzeImage, yieldToUi, blobToDataUrl, revokeBlobUrl } from './imageImportUtils';
+import { isSamePhoto, type PhotoFingerprint } from './photoMatch';
+import { buildSourceReport, sortPhotosByDate, insertByDate, parseLooseDate, dayKeyFromTs, formatDayLabel, type SourceReport, type BrowserPhoto } from './combinedLogUtils';
 
 // --- Recent Projects Utility ---
 const RECENT_PROJECTS_KEY = 'xtec_recent_projects';
@@ -295,8 +301,21 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
     const justSavedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isSavingRef = useRef(false);
     const pendingSyncRef = useRef(false);
+    const syncFailureCountRef = useRef(0);
     const [serverSyncStatus, setServerSyncStatus] = useState<'synced' | 'pending'>('synced');
     const performSaveCallbackRef = useRef<() => Promise<void>>(async () => {});
+    // Save reliability: edits made while a save is in flight must not be marked saved,
+    // and a Save pressed during an autosave must run afterwards, not be dropped.
+    const editGenRef = useRef(0);
+    const saveAgainRef = useRef(false);
+    useEffect(() => { editGenRef.current++; }, [headerData, photosData]);
+    // imageUrl -> IndexedDB id already stored this session, so saves don't re-copy every photo
+    const storedImageIdsRef = useRef(new Map<string, string>());
+    useEffect(() => {
+        if (takeStalePendingWarning(savedFilePathRef.current)) {
+            toast('Heads up — the last save attempt for this project may not have completed before the app closed. Save again to make sure your latest changes are on disk.', 'info');
+        }
+    }, []);
     const isDirtyRef = useRef(isDirty);
     isDirtyRef.current = isDirty;
     const autosaveEnabledRef = useRef(autosaveEnabled);
@@ -306,6 +325,8 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
     const importFileInputRef = useRef<HTMLInputElement>(null);
     const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
     const [isDroppingFiles, setIsDroppingFiles] = useState(false);
+    const [browserReports, setBrowserReports] = useState<SourceReport[] | null>(null);
+    const [viewMode, setViewMode] = useState<'list' | 'gallery'>('list');
     const isDownloadingRef = useRef(false);
 
     const prepareStateForRecentProjectStorage = async (
@@ -315,12 +336,17 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
     const photosForStorage = await Promise.all(
         photosData.map(async (photo) => {
             if (photo.imageUrl) {
+                const cachedId = storedImageIdsRef.current.get(photo.imageUrl);
                 const imageId =
-                    photo.imageId ||
+                    photo.imageId || cachedId ||
                     `${headerData.projectNumber || 'proj'}-${photo.id}-${Date.now()}`;
 
                 try {
-                    await storeImage(imageId, photo.imageUrl);
+                    // blob: URLs were loaded from IndexedDB, so they're already stored
+                    if (!cachedId && !photo.imageUrl.startsWith('blob:')) {
+                        await storeImage(imageId, photo.imageUrl);
+                        storedImageIdsRef.current.set(photo.imageUrl, imageId);
+                    }
                 } catch (e) {
                     console.warn('Failed to cache image in IndexedDB', e);
                 }
@@ -341,6 +367,10 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
     const parseAndLoadProject = async (fileContent: string) => {
         try {
             const projectData = JSON.parse(fileContent);
+            {
+                const missing = countMissingImages(projectData?.photosData ?? []);
+                if (missing) toast(`${missing} photo${missing === 1 ? ' in this file was' : 's in this file were'} saved without ${missing === 1 ? 'its image' : 'their images'} by an older version. Re-attach ${missing === 1 ? 'it' : 'them'}, or open the report from Recent Projects if it's there, then save again.`, 'error');
+            }
             const { headerData: loadedHeader, photosData: loadedPhotos } = projectData;
 
             if (loadedHeader && loadedPhotos && Array.isArray(loadedPhotos)) {
@@ -669,51 +699,158 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
         }
     };
 
+    /** Exact + perceptual hashes of images already in the log, keyed by imageUrl, so repeat imports don't re-hash. */
+    const logHashCacheRef = useRef(new Map<string, Omit<PhotoFingerprint, 'day'>>());
+
+    const releaseBrowserImages = (reports: SourceReport[] | null) => {
+        reports?.forEach(r => r.photos.forEach(p => { revokeBlobUrl(p.imageUrl); revokeBlobUrl(p.thumbUrl); }));
+    };
+
+    /**
+     * Load images for the picker as blob: URLs (cheap, not base64), build small
+     * thumbnails, hash each image, and mark photos already in the log or repeated
+     * across the selected reports. Photos whose image can't be read are dropped.
+     */
+    const prepareReportsForBrowser = async (reports: SourceReport[]) => {
+        // Hash what is already in the log
+        const logPhotos = photosDataRef.current.filter(p => p.imageUrl);
+        setStatusMessage('Checking photos already in this log…');
+        // One decode per photo gives fingerprints + thumbnail (see analyzeImage)
+        const analyse = async (blob: Blob, keepThumb: boolean) => {
+            const [sha, a] = await Promise.all([hashBlob(blob), analyzeImage(blob)]);
+            if (a && !keepThumb) revokeBlobUrl(a.thumbUrl);
+            return { print: { sha, ph: a?.ph, fp: a?.fp, aspect: a?.aspect } as Omit<PhotoFingerprint, 'day'>, thumbUrl: keepThumb ? a?.thumbUrl : undefined };
+        };
+        const logPrints: PhotoFingerprint[] = [];
+        await mapPool(logPhotos, 2, async p => {
+            const url = p.imageUrl!;
+            let h = logHashCacheRef.current.get(url);
+            if (!h) {
+                try { h = (await analyse(await urlToBlob(url), false)).print; logHashCacheRef.current.set(url, h); } catch { /* unreadable: skip */ }
+                await yieldToUi();
+            }
+            if (h) logPrints.push({ ...h, day: dayKeyFromTs(parseLooseDate(p.date)) });
+        });
+
+        const all = reports.flatMap(r => r.photos);
+        let failed = 0;
+        const prepared = await mapPool(all, 2, async (p): Promise<BrowserPhoto | null> => {
+            try {
+                let src: string | null | undefined = p.imageUrl;
+                if (!src && p.imageId) src = await retrieveImage(p.imageId);
+                if (!src) { failed++; return null; }
+                const blob = await urlToBlob(src);
+                const imageUrl = src.startsWith('blob:') ? src : URL.createObjectURL(blob);
+                const { print, thumbUrl } = await analyse(blob, true);
+                await yieldToUi();
+                return { ...p, imageUrl, hash: print.sha, phash: print.ph, fp: print.fp, aspect: print.aspect, thumbUrl };
+            } catch (e) {
+                console.warn('Could not load photo for import', e);
+                failed++;
+                return null;
+            }
+        }, (done, total) => setStatusMessage(`Preparing photos… ${done} of ${total}`));
+
+        const byKey = new Map(prepared.filter((p): p is BrowserPhoto => !!p).map(p => [p.key, p]));
+        const seen: PhotoFingerprint[] = [];
+        const out = reports.map(r => ({
+            ...r,
+            photos: r.photos.flatMap(orig => {
+                const p = byKey.get(orig.key);
+                if (!p) return [];
+                const me: PhotoFingerprint = { sha: p.hash, ph: p.phash, fp: p.fp, aspect: p.aspect, day: p.dayKey };
+                if (logPrints.some(o => isSamePhoto(me, o))) p.duplicateOf = 'log';
+                else if (seen.some(o => isSamePhoto(me, o))) p.duplicateOf = 'import';
+                seen.push(me);
+                return [p];
+            }),
+        }));
+        return { reports: out, failed };
+    };
+
+    const openBrowserWith = async (reports: SourceReport[]) => {
+        if (reports.every(r => r.photos.length === 0)) {
+            toast('No photos found in the selected reports.', 'error');
+            return;
+        }
+        const { reports: ready, failed } = await prepareReportsForBrowser(reports);
+        if (failed > 0) toast(`${failed} photo${failed === 1 ? '' : 's'} couldn't be loaded and were skipped`, 'info');
+        if (ready.every(r => r.photos.length === 0)) { releaseBrowserImages(ready); return; }
+        setBrowserReports(ready);
+    };
+
     const handleImportProjects = async (selectedProjects: RecentProject[]) => {
         setIsImportModalOpen(false);
-        setStatusMessage('Importing photos...');
         setShowStatusModal(true);
 
         try {
-            const newPhotos: PhotoData[] = [];
-            for (const proj of selectedProjects) {
+            const reports: SourceReport[] = [];
+            for (let i = 0; i < selectedProjects.length; i++) {
+                const proj = selectedProjects[i];
+                setStatusMessage(`Loading reports… ${i + 1} of ${selectedProjects.length}`);
                 const projectData = await retrieveProject(proj.timestamp);
-                if (projectData && projectData.photosData) {
-                    const photos = projectData.photosData as PhotoData[];
-                    for (const p of photos) {
-                        let imageUrl: string | null | undefined = p.imageUrl;
-                        if (!imageUrl && p.imageId) {
-                            imageUrl = await retrieveImage(p.imageId);
-                        }
-
-                        if (imageUrl) {
-                             newPhotos.push({
-                                ...p,
-                                id: 0, 
-                                imageId: undefined, 
-                                imageUrl: imageUrl
-                            });
-                        }
-                    }
-                }
+                const report = buildSourceReport(projectData, proj.name, reports.length);
+                if (report) reports.push(report);
             }
-
-            setPhotosData(prev => {
-                let nextId = prev.length > 0 ? Math.max(...prev.map(item => item.id)) + 1 : 1;
-                const processedNewPhotos = newPhotos.map(p => ({
-                    ...p,
-                    id: nextId++,
-                }));
-                const combined = [...prev, ...processedNewPhotos];
-                return renumberPhotos(combined);
-            });
-             
+            await openBrowserWith(reports);
         } catch (e) {
             console.error("Import failed", e);
-            alert("Failed to import some projects.");
+            toast('Failed to import some projects.', 'error');
         } finally {
             setShowStatusModal(false);
         }
+    };
+
+    const closeBrowser = () => {
+        releaseBrowserImages(browserReports);
+        setBrowserReports(null);
+    };
+
+    /** Convert picked photos to self-contained data URLs and merge them into the log by date. */
+    const handleBrowserImport = async (picked: BrowserPhoto[]) => {
+        if (picked.length === 0) { closeBrowser(); return; }
+        setStatusMessage('Adding photos…');
+        setShowStatusModal(true);
+        try {
+            let failed = 0;
+            const converted = await mapPool(picked, 2, async p => {
+                try {
+                    const dataUrl = await blobToDataUrl(await urlToBlob(p.imageUrl!));
+                    if (p.hash) logHashCacheRef.current.set(dataUrl, { sha: p.hash, ph: p.phash, fp: p.fp, aspect: p.aspect });
+                    return { p, dataUrl };
+                } catch { failed++; return null; }
+            }, (done, total) => setStatusMessage(`Adding photos… ${done} of ${total}`));
+
+            const ok = converted.filter((x): x is { p: BrowserPhoto; dataUrl: string } => !!x);
+            setPhotosData(prev => {
+                let nextId = prev.length > 0 ? Math.max(...prev.map(item => item.id)) + 1 : 1;
+                const incoming: PhotoData[] = ok.map(({ p, dataUrl }) => {
+                    const { key, sourceName, dayKey, flags, thumbUrl, hash, phash, fp, aspect, duplicateOf, ...rest } = p;
+                    return { ...rest, id: nextId++, imageId: undefined, imageUrl: dataUrl };
+                });
+                return renumberPhotos(insertByDate(prev, incoming));
+            });
+            setIsDirty(true); if (savedFilePathRef.current) setFileSynced(false);
+            toast(`Added ${ok.length} photo${ok.length === 1 ? '' : 's'} by date` + (failed ? ` · ${failed} failed` : ''), failed ? 'info' : 'success');
+        } finally {
+            setShowStatusModal(false);
+            closeBrowser();
+        }
+    };
+
+    const handleSortByDate = () => {
+        const before = photosDataRef.current;
+        setPhotosData(prev => renumberPhotos(sortPhotosByDate(prev)));
+        setIsDirty(true); if (savedFilePathRef.current) setFileSynced(false);
+        toastWithAction('Photos sorted by date', 'Undo', () => {
+            setPhotosData(current => {
+                // Restore the old order, keeping any edits made since (matched by id)
+                const byId = new Map(current.map(p => [p.id, p]));
+                const restored = before.map(p => byId.get(p.id)).filter((p): p is PhotoData => !!p);
+                const extra = current.filter(p => !before.some(b => b.id === p.id));
+                return renumberPhotos([...restored, ...extra]);
+            });
+        });
     };
 
     const handleImportFromFiles = async () => {
@@ -722,7 +859,9 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
              // @ts-ignore
             const result = await window.electronAPI.loadMultipleProjects();
             if (result.success && result.data) {
-                await processImportedFiles(result.data);
+                await processImportedFiles(result.data, result.names);
+            } else if (result.error) {
+                toast(`Couldn't open the selected files: ${result.error}`, 'error');
             }
         } else {
             importFileInputRef.current?.click();
@@ -733,69 +872,78 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
         const files = event.target.files;
         if (!files || files.length === 0) return;
 
-        const fileContents: string[] = [];
+        const fileContents: (string | Uint8Array)[] = [];
+        const fileNames: string[] = [];
         for (let i = 0; i < files.length; i++) {
-            const text = await files[i].text();
-            fileContents.push(text);
+            const isPdf = files[i].name.toLowerCase().endsWith('.pdf');
+            fileContents.push(isPdf ? new Uint8Array(await files[i].arrayBuffer()) : await files[i].text());
+            fileNames.push(files[i].name);
         }
-        
-        await processImportedFiles(fileContents);
+
+        await processImportedFiles(fileContents, fileNames);
         
         if (event.target) {
             event.target.value = '';
         }
     };
 
-    const processImportedFiles = async (fileContents: string[]) => {
-        setStatusMessage('Importing photos from files...');
+    /**
+     * Files can be project files (JSON text) or DFR / SaskPower DFR PDFs, given
+     * either as raw bytes (browser file input) or as a data:application/pdf URL (desktop dialog).
+     */
+    const processImportedFiles = async (fileContents: (string | Uint8Array)[], fileNames?: string[]) => {
         setShowStatusModal(true);
-        
-        try {
-            const newPhotos: PhotoData[] = [];
-            for (const content of fileContents) {
-                try {
-                    const projectData = JSON.parse(content);
-                    if (projectData && projectData.photosData && Array.isArray(projectData.photosData)) {
-                         const photos = projectData.photosData as PhotoData[];
-                         for (const p of photos) {
-                            let imageUrl = p.imageUrl;
-                            if (!imageUrl && p.imageId) {
-                                const storedImg = await retrieveImage(p.imageId);
-                                if (storedImg) imageUrl = storedImg;
-                            }
+        const problems: string[] = [];
+        let skippedPageTotal = 0, skippedPdfCount = 0, skippedSafety = false;
 
-                            if (imageUrl) {
-                                 newPhotos.push({
-                                    ...p,
-                                    id: 0, 
-                                    imageId: undefined, 
-                                    imageUrl: imageUrl
-                                });
+        try {
+            const reports: SourceReport[] = [];
+            for (let i = 0; i < fileContents.length; i++) {
+                const content = fileContents[i];
+                const name = fileNames?.[i] || `File ${i + 1}`;
+                setStatusMessage(`Reading files… ${i + 1} of ${fileContents.length}`);
+                try {
+                    const pdfBytes = content instanceof Uint8Array ? content
+                        : content.startsWith('data:application/pdf') ? null : undefined;
+                    if (pdfBytes !== undefined) {
+                        const { loadPdfReport, pdfDataUrlToBytes, isPdfBytes, ScannedPdfError } = await import('./pdfReportImport');
+                        const bytes = pdfBytes ?? pdfDataUrlToBytes(content as string);
+                        if (!isPdfBytes(bytes)) { problems.push(`${name} isn't a valid PDF`); continue; }
+                        setStatusMessage(`Reading PDF ${name}…`);
+                        try {
+                            const { report, entriesWithoutImage, skippedPages } = await loadPdfReport(bytes, name, reports.length);
+                            if (skippedPages.count > 0) {
+                                skippedPageTotal += skippedPages.count;
+                                skippedPdfCount++;
+                                skippedSafety ||= skippedPages.looksLikeSafetyForms;
                             }
-                         }
+                            if (report.photos.length === 0 && report.sections.length === 0) problems.push(`${name}: nothing readable found`);
+                            else reports.push(report);
+                            if (entriesWithoutImage > 0) problems.push(`${name}: ${entriesWithoutImage} photo entr${entriesWithoutImage === 1 ? 'y' : 'ies'} had no image`);
+                        } catch (e) {
+                            if (e instanceof ScannedPdfError) problems.push(`${name} is a scanned PDF (no readable text)`);
+                            else { console.error('PDF import failed', e); problems.push(`${name} couldn't be read`); }
+                        }
+                        continue;
                     }
+                    const projectData = JSON.parse(content as string);
+                    const report = buildSourceReport(projectData, name, reports.length);
+                    if (report) reports.push(report);
+                    else problems.push(`${name} has no photos`);
                 } catch (e) {
                     console.error("Error parsing a file", e);
+                    problems.push(`${name} isn't a valid project file`);
                 }
             }
-
-            if (newPhotos.length > 0) {
-                setPhotosData(prev => {
-                    let nextId = prev.length > 0 ? Math.max(...prev.map(item => item.id)) + 1 : 1;
-                    const processedNewPhotos = newPhotos.map(p => ({
-                        ...p,
-                        id: nextId++,
-                    }));
-                    const combined = [...prev, ...processedNewPhotos];
-                    return renumberPhotos(combined);
-                });
-            } else {
-                alert("No photos found in selected files. Ensure the files are valid project files with embedded images.");
+            if (skippedPageTotal > 0) {
+                const what = skippedSafety ? 'tailgate / safety forms' : 'not part of the reports';
+                toast(`Skipped ${skippedPageTotal} attached page${skippedPageTotal === 1 ? '' : 's'} in ${skippedPdfCount} PDF${skippedPdfCount === 1 ? '' : 's'} (${what})`, 'info');
             }
-
+            if (problems.length) toast(problems.slice(0, 5).join(' · ') + (problems.length > 5 ? ` · and ${problems.length - 5} more` : ''), 'info');
+            if (reports.length) await openBrowserWith(reports);
         } catch (e) {
             console.error("Import process failed", e);
-            alert("An error occurred while importing files.");
+            toast('An error occurred while importing files.', 'error');
         } finally {
             setShowStatusModal(false);
         }
@@ -826,20 +974,26 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
     };
 
     const performSave = async (hd = headerData) => {
-        if (isSavingRef.current) return;
+        if (isSavingRef.current) { saveAgainRef.current = true; return; }
         isSavingRef.current = true;
+        const genAtStart = editGenRef.current;
         setIsSyncing(true);
         try {
-            const photosForExport = photosDataRef.current.map(({ imageId, ...p }: any) => p);
+            const photosForExport = (await embedImagesForFile(photosDataRef.current)).map(({ imageId, ...p }: any) => p);
             const filePayload = JSON.stringify({ headerData: hd, photosData: photosForExport });
             let filePath = savedFilePathRef.current;
 
             if (!filePath) {
+                if (!window.electronAPI?.saveProject) {
+                    throw new Error('Save is unavailable — please restart the app.');
+                }
                 const sanitize = (s: string) => s.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
                 const fname = `${sanitize(hd.projectNumber || 'project')}_${sanitize(hd.projectName || 'combinedlog')}.clog`;
-                // @ts-ignore
-                const result = await window.electronAPI?.saveProject?.(filePayload, fname);
-                if (!result?.path) return;
+                const result = await window.electronAPI.saveProject(filePayload, fname);
+                if (!result?.path) {
+                    if (result?.error) throw new Error(result.error);
+                    return; // user cancelled the Save dialog
+                }
                 filePath = result.path;
                 savedFilePathRef.current = filePath;
             } else {
@@ -851,8 +1005,13 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
                     }
                 } else {
                     // Fallback if handler not yet loaded (restart app to get write-to-file)
-                    // @ts-ignore
-                    await window.electronAPI?.saveProject?.(filePayload, filePath);
+                    const fallbackResult = await window.electronAPI?.saveProject?.(filePayload, filePath);
+                    if (!fallbackResult?.path) {
+                        if (fallbackResult?.error) throw new Error(fallbackResult.error);
+                        return; // user cancelled the Save dialog
+                    }
+                    filePath = fallbackResult.path;
+                    savedFilePathRef.current = filePath;
                 }
             }
 
@@ -876,8 +1035,10 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
                 console.warn('Recent projects update failed (file was saved):', recentsErr);
             }
 
-            setIsDirty(false);
+            if (editGenRef.current === genAtStart) setIsDirty(false); else saveAgainRef.current = true;
             pendingSyncRef.current = false;
+            syncFailureCountRef.current = 0;
+            clearPendingSave(savedFilePathRef.current);
             setServerSyncStatus('synced');
             setFileSynced(true);
             setAutosaveEnabled(true);
@@ -888,14 +1049,25 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
             toast('Saved ✓');
         } catch (e) {
             console.error('Save failed:', e);
+            if (e instanceof ImageNotEmbeddableError) toast(e.message, 'error');
             if (savedFilePathRef.current) {
                 pendingSyncRef.current = true;
                 setServerSyncStatus('pending');
+                syncFailureCountRef.current += 1;
+                markPendingSave(savedFilePathRef.current);
+                const failures = syncFailureCountRef.current;
+                if (failures === 3 || (failures > 3 && (failures - 3) % 10 === 0)) {
+                    toast('Still unable to save to disk — check the file/drive is accessible. Will keep retrying automatically.', 'error');
+                }
             } else {
                 toast(`Save failed — ${e instanceof Error ? e.message : 'please try again.'}`, 'error');
             }
         } finally {
             isSavingRef.current = false;
+            if (saveAgainRef.current) {
+                saveAgainRef.current = false;
+                setTimeout(() => performSaveCallbackRef.current(), 0);
+            }
             setIsSyncing(false);
         }
     };
@@ -911,7 +1083,7 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
     }, []);
 
     const handleQuickSave = async () => {
-        if (isSavingRef.current) return;
+        if (isSavingRef.current) { saveAgainRef.current = true; toast('Saving… your latest changes will be saved right after.', 'info'); return; }
         if (!headerData.projectName.trim() && !headerData.projectNumber?.trim() && !savedFilePathRef.current) {
             setFirstSaveHeader({ proponent: headerData.proponent, projectName: headerData.projectName, location: headerData.location, date: headerData.date, projectNumber: headerData.projectNumber });
             setShowFirstSaveModal(true);
@@ -940,7 +1112,7 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
         if (isSavingRef.current) return;
         isSavingRef.current = true;
         try {
-            const photosForExport = photosData.map(({ imageId, ...p }: any) => p);
+            const photosForExport = (await embedImagesForFile(photosData)).map(({ imageId, ...p }: any) => p);
             const stateForCopy = { ...headerData, photosData: photosForExport };
             const sanitize = (s: string) => s.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
             const fName = `${sanitize(headerData.projectName || 'project')}_copy.clog`;
@@ -972,18 +1144,21 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
         if (isSavingRef.current) return;
         isSavingRef.current = true;
         try {
-            const photosForExport = photosData.map(({ imageId, ...photo }) => photo);
+            const photosForExport = (await embedImagesForFile(photosData)).map(({ imageId, ...photo }) => photo);
             const stateForFileExport = { headerData, photosData: photosForExport };
             const sanitize = (name: string) => name.replace(/[^a-z0-9_]/gi, '-').toLowerCase();
             const filename = `${sanitize(headerData.projectNumber) || 'project'}_${sanitize(headerData.projectName) || 'combinedlog'}.clog`;
-            // @ts-ignore
             if (window.electronAPI) {
-                // @ts-ignore
-                const result = await window.electronAPI.saveProject(JSON.stringify(stateForFileExport), savedFilePathRef.current || filename);
-                if ((result as any)?.path) {
-                    savedFilePathRef.current = (result as any).path;
+                const oldPath = savedFilePathRef.current;
+                const result = await window.electronAPI.saveProject(JSON.stringify(stateForFileExport), oldPath || filename);
+                if (result?.path) {
+                    clearPendingSave(oldPath);
+                    savedFilePathRef.current = result.path;
                     setProjectTimestamp(null); // detach from old entry — next save creates a new one
                     setIsDirty(false);
+                    pendingSyncRef.current = false;
+                    syncFailureCountRef.current = 0;
+                    setServerSyncStatus('synced');
                     setFileSynced(true);
                     setAutosaveEnabled(true);
                     setLastSyncedAt(new Date());
@@ -991,6 +1166,8 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
                     if (justSavedTimeoutRef.current) clearTimeout(justSavedTimeoutRef.current);
                     justSavedTimeoutRef.current = setTimeout(() => setJustSaved(false), 2500);
                     toast('Saved ✓');
+                } else if (result?.error) {
+                    toast(`Save failed — ${result.error}`, 'error');
                 }
             } else {
                 const blob = new Blob([JSON.stringify(stateForFileExport)], { type: 'application/json;charset=utf-8;' });
@@ -1002,6 +1179,9 @@ const CombinedLog: React.FC<CombinedLogProps> = ({ onBack, onBackDirect, initial
                 document.body.removeChild(link);
                 URL.revokeObjectURL(link.href);
             }
+        } catch (e) {
+            console.error('Save As failed:', e);
+            toast(`Save failed — ${e instanceof Error ? e.message : 'please try again.'}`, 'error');
         } finally {
             isSavingRef.current = false;
         }
@@ -1622,6 +1802,14 @@ Description: ${photo.description || 'N/A'}
                 currentProjectTimestamp={projectTimestamp}
             />
 
+            {browserReports && (
+                <AsBuiltPhotoBrowser
+                    reports={browserReports}
+                    onClose={closeBrowser}
+                    onImport={handleBrowserImport}
+                />
+            )}
+
             <div className="sticky top-0 z-40 bg-gray-50/95 dark:bg-[#161618]/95 backdrop-blur-sm py-2.5 border-b border-gray-200/60 dark:border-white/5">
                 <div className="max-w-7xl mx-auto px-4 md:px-8 flex flex-wrap justify-between items-center gap-2">
                     <button onClick={handleBack} className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-[#1c1c1e] hover:bg-gray-50 dark:hover:bg-[#2a2a2e] text-gray-700 dark:text-gray-200 font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition duration-200">
@@ -1653,6 +1841,14 @@ Description: ${photo.description || 'N/A'}
                                 <span className="flex items-center gap-1 text-[11px] text-amber-500 dark:text-amber-400">
                                     <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/></svg>
                                     <span>Saved locally · syncing</span>
+                                    <button
+                                        type="button"
+                                        onClick={handleSaveProject}
+                                        title="Redirect saving to a different file location"
+                                        className="underline decoration-dotted hover:text-amber-600 dark:hover:text-amber-300"
+                                    >
+                                        Save As…
+                                    </button>
                                 </span>
                             ) : lastSyncedAt ? (
                                 <span className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
@@ -1667,7 +1863,7 @@ Description: ${photo.description || 'N/A'}
                         </button>
                         {/* Hidden file inputs */}
                         <input type="file" ref={fileInputRef} onChange={handleFileSelected} style={{ display: 'none' }} accept=".clog" />
-                        <input type="file" ref={importFileInputRef} onChange={handleImportFileSelected} style={{ display: 'none' }} accept=".plog,.dfr,.spdfr,.clog,.json" multiple />
+                        <input type="file" ref={importFileInputRef} onChange={handleImportFileSelected} style={{ display: 'none' }} accept=".plog,.dfr,.spdfr,.clog,.json,.pdf" multiple />
 
                         {/* Import dropdown */}
                         <div className="relative" ref={importMenuRef}>
@@ -1697,7 +1893,7 @@ Description: ${photo.description || 'N/A'}
                                         onClick={() => { setShowImportMenu(false); handleImportFromFiles(); }}
                                         className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                                     >
-                                        <FolderArrowDownIcon className="h-4 w-4 flex-shrink-0" /> Import from Files
+                                        <FolderArrowDownIcon className="h-4 w-4 flex-shrink-0" /> Import from Files <span className="text-xs text-gray-400">(incl. DFR PDFs)</span>
                                     </button>
                                 </div>
                             )}
@@ -1739,7 +1935,63 @@ Description: ${photo.description || 'N/A'}
             <div className="max-w-7xl mx-auto p-4 md:p-8">
                 <div className="main-content">
                     <div id="report-fields-section"><Header data={headerData} onDataChange={handleHeaderChange} errors={getHeaderErrors()} /></div>
-                    <div className="mt-8">
+                    {photosData.length > 0 && (
+                        <div className="mt-8 flex flex-wrap items-center gap-2">
+                            <div className="inline-flex rounded-lg bg-gray-100 dark:bg-white/5 p-0.5">
+                                {(['list', 'gallery'] as const).map(m => (
+                                    <button key={m} onClick={() => setViewMode(m)}
+                                        className={`px-3 py-1.5 text-sm font-semibold rounded-md transition-colors ${viewMode === m ? 'bg-white dark:bg-[#2a2a2e] text-[#007D8C] shadow-sm' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}>
+                                        {m === 'list' ? 'Edit List' : 'Gallery'}
+                                    </button>
+                                ))}
+                            </div>
+                            <button onClick={handleSortByDate} title="Reorder all photos by their date (undated photos go last)"
+                                className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-[#1c1c1e] hover:bg-gray-50 dark:hover:bg-[#2a2a2e] text-gray-700 dark:text-gray-200 font-semibold py-1.5 px-3 rounded-lg text-sm">
+                                Sort by date
+                            </button>
+                            <span className="text-xs text-gray-400 dark:text-gray-500 ml-auto">{photosData.length} photo{photosData.length === 1 ? '' : 's'}</span>
+                        </div>
+                    )}
+                    {viewMode === 'gallery' && photosData.length > 0 && (
+                        <div className="mt-4">
+                            {(() => {
+                                const groups: { key: string; photos: PhotoData[] }[] = [];
+                                for (const p of photosData) {
+                                    const key = dayKeyFromTs(parseLooseDate(p.date));
+                                    const last = groups[groups.length - 1];
+                                    if (last && last.key === key) last.photos.push(p);
+                                    else groups.push({ key, photos: [p] });
+                                }
+                                return groups.map((g, gi) => (
+                                    <section key={`${g.key}-${gi}`} className="mb-6">
+                                        <h3 className="text-sm font-bold text-gray-700 dark:text-gray-200 mb-2">
+                                            {formatDayLabel(g.key)} <span className="font-normal text-gray-400">· {g.photos.length}</span>
+                                        </h3>
+                                        <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">
+                                            {g.photos.map(p => (
+                                                <button key={p.id} type="button"
+                                                    onClick={() => {
+                                                        setViewMode('list');
+                                                        requestAnimationFrame(() => document.getElementById(`photo-entry-${p.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+                                                    }}
+                                                    title="Open in edit list"
+                                                    className="text-left rounded-lg overflow-hidden bg-white dark:bg-[#1c1c1e] border border-gray-200 dark:border-white/10 hover:ring-2 hover:ring-[#007D8C] transition-all">
+                                                    <div className="aspect-[4/3] bg-gray-100 dark:bg-black/40">
+                                                        {p.imageUrl && <img src={p.imageUrl} alt={p.description} loading="lazy" decoding="async" className={`w-full h-full ${p.isMap ? 'object-contain' : 'object-cover'}`} />}
+                                                    </div>
+                                                    <div className="px-2 py-1.5 text-[11px] leading-snug">
+                                                        <p className="font-semibold text-gray-700 dark:text-gray-200">{p.isMap ? p.photoNumber : `Photo ${p.photoNumber}`}</p>
+                                                        <p className="text-gray-500 dark:text-gray-400 line-clamp-2">{p.description}</p>
+                                                    </div>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </section>
+                                ));
+                            })()}
+                        </div>
+                    )}
+                    <div className={viewMode === 'gallery' ? 'hidden' : 'mt-8'}>
                       <DndContext collisionDetection={closestCenter} onDragEnd={handlePhotoDragEnd}>
                         <SortableContext items={photosData.map(p => p.id)} strategy={verticalListSortingStrategy}>
                           {photosData.map((photo, index) => (

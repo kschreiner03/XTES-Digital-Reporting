@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ChevronLeft, ChevronRight, FileText } from 'lucide-react';
 import { ZoomInIcon, ZoomOutIcon, DownloadIcon, CloseIcon } from './icons';
+import { ServerBehindNotice } from './save/saveStatus';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -87,7 +88,7 @@ const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({ pdfBlob, filename, on
                     renderTaskRef.current = null;
                 }
 
-                const task = page.render({ canvasContext: ctx, viewport });
+                const task = page.render({ canvasContext: ctx, viewport, canvas });
                 renderTaskRef.current = task;
                 try {
                     await task.promise;
@@ -140,6 +141,8 @@ const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({ pdfBlob, filename, on
 
                 {/* ── Teal accent bar ── */}
                 <div className="h-1 w-full bg-gradient-to-r from-[#007D8C] via-[#00a0b0] to-[#007D8C] shrink-0" />
+
+                <ServerBehindNotice className="mx-4 mt-3 shrink-0" />
 
                 {/* ── Header ── */}
                 <div className="flex items-center justify-between px-5 py-3 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 shrink-0">

@@ -17,11 +17,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   saveProject: (data, defaultPath) =>
     ipcRenderer.invoke("save-project", data, defaultPath),
 
-  writeToFile: (data, filePath) =>
-    ipcRenderer.invoke("write-to-file", data, filePath),
+  writeToFile: (data, filePath, force) =>
+    ipcRenderer.invoke("write-to-file", data, filePath, force),
 
   loadProject: (fileType) =>
     ipcRenderer.invoke("load-project", fileType),
+
+  loadProjectFile: (fileType) =>
+    ipcRenderer.invoke("load-project-file", fileType),
 
   loadMultipleProjects: () =>
     ipcRenderer.invoke("load-multiple-projects"),
@@ -46,6 +49,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   readFile: (filePath) =>
     ipcRenderer.invoke("read-file", filePath),
+
+  checkPathExists: (filePath) =>
+    ipcRenderer.invoke("check-path-exists", filePath),
+
+  showItemInFolder: (filePath) =>
+    ipcRenderer.invoke("show-item-in-folder", filePath),
+
+  openUserDataFolder: () =>
+    ipcRenderer.invoke("open-user-data-folder"),
 
   /* -----------------------------
      MENU EVENTS (MAIN → RENDERER)
@@ -89,6 +101,54 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   onQuickSaveShortcut: (callback) => {
     ipcRenderer.on("quick-save-shortcut", () => callback());
+  },
+
+  isNetworkPath: (filePath) => ipcRenderer.invoke("is-network-path", filePath),
+
+  // AutoRecover snapshots and saves waiting for the server.
+  recoverySave: (id, meta, payload) => ipcRenderer.invoke("recovery-save", id, meta, payload),
+  recoveryClear: (id) => ipcRenderer.invoke("recovery-clear", id),
+  recoveryList: () => ipcRenderer.invoke("recovery-list"),
+  recoveryRead: (id) => ipcRenderer.invoke("recovery-read", id),
+  pendingSave: (targetPath, meta, payload) => ipcRenderer.invoke("pending-save", targetPath, meta, payload),
+  pendingClear: (targetPath) => ipcRenderer.invoke("pending-clear", targetPath),
+  pendingList: () => ipcRenderer.invoke("pending-list"),
+  pendingRead: (targetPath) => ipcRenderer.invoke("pending-read", targetPath),
+
+  // Move to server: local copy linked to a server file.
+  linkGet: (p) => ipcRenderer.invoke("link-get", p),
+  linkStatus: (p) => ipcRenderer.invoke("link-status", p),
+  linkUnlink: (p) => ipcRenderer.invoke("link-unlink", p),
+  linkedSave: (p, data, force, meta) => ipcRenderer.invoke("linked-save", p, data, force, meta),
+  moveToServer: (localPath, targetPath, data, mode) => ipcRenderer.invoke("move-to-server", localPath, targetPath, data, mode),
+  linkRelink: (p, targetPath, data) => ipcRenderer.invoke("link-relink", p, targetPath, data),
+  linkAdopt: (p, myData) => ipcRenderer.invoke("link-adopt", p, myData),
+  chooseServerTarget: (defaultPath, title, buttonLabel) => ipcRenderer.invoke("choose-server-target", defaultPath, title, buttonLabel),
+  versionsList: (p) => ipcRenderer.invoke("versions-list", p),
+  versionsRead: (p, id) => ipcRenderer.invoke("versions-read", p, id),
+  versionsStorage: () => ipcRenderer.invoke("versions-storage"),
+  linkLocalCopy: (serverPath, localPath, data) => ipcRenderer.invoke("link-local-copy", serverPath, localPath, data),
+  serverWritesPaused: () => ipcRenderer.invoke("server-writes-paused"),
+  setServerWritesPaused: (v) => ipcRenderer.invoke("set-server-writes-paused", v),
+  damagedRecords: () => ipcRenderer.invoke("damaged-records"),
+  linkAll: () => ipcRenderer.invoke("link-all"),
+  linkFindMoved: (p) => ipcRenderer.invoke("link-find-moved", p),
+  linkReconnect: (oldLocal, newLocal) => ipcRenderer.invoke("link-reconnect", oldLocal, newLocal),
+  catchUpNow: () => ipcRenderer.invoke("catch-up-now"),
+  lockAcquire: (p, force) => ipcRenderer.invoke("lock-acquire", p, force),
+  lockRelease: (p) => ipcRenderer.invoke("lock-release", p),
+  /** Background catch-up results: { type: 'uploaded'|'conflict'|'missing'|'pass', ... }. Returns unsubscribe. */
+  onCatchUpEvent: (callback) => {
+    const handler = (_e, ev) => callback(ev);
+    ipcRenderer.on("catch-up-event", handler);
+    return () => ipcRenderer.removeListener("catch-up-event", handler);
+  },
+
+  /** Save progress from the main process: { path, pct, phase }. Returns an unsubscribe function. */
+  onSaveProgress: (callback) => {
+    const handler = (_e, p) => callback(p);
+    ipcRenderer.on("save-progress", handler);
+    return () => ipcRenderer.removeListener("save-progress", handler);
   },
 
   onExportPdfShortcut: (callback) => {
@@ -191,8 +251,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getAssetPath: (filename) =>
     ipcRenderer.invoke("get-asset-path", filename),
 
-  generateIogcPdf: (data) =>
-    ipcRenderer.invoke("generate-iogc-pdf", data),
+  generateIogcPdf: (data, options) =>
+    ipcRenderer.invoke("generate-iogc-pdf", data, options),
 
   getMediaInfo: () =>
     ipcRenderer.invoke("get-media-info"),

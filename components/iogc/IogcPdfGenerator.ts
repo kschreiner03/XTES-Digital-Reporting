@@ -2,7 +2,8 @@ import type { IogcLeaseAuditData } from '../../types';
 
 export const generateIogcPdf = async (
     data: IogcLeaseAuditData,
-    onStatus?: (msg: string) => void
+    onStatus?: (msg: string) => void,
+    options?: { printFriendly?: boolean }
 ): Promise<{ blob: Blob; filename: string }> => {
     onStatus?.('Generating PDF...');
 
@@ -11,7 +12,7 @@ export const generateIogcPdf = async (
         throw new Error('PDF generation not available');
     }
 
-    const result = await api.generateIogcPdf(data);
+    const result = await api.generateIogcPdf(data, options);
 
     if (!result.success) {
         throw new Error(result.error || 'PDF generation failed');

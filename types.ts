@@ -218,6 +218,7 @@ export interface IogcCoverData {
     iogcFileNumber: string; legalLocation: string; province: string; reserveNameNumber: string;
     reserveNamePreset?: string; // '__custom__' | preset value | '' — tracks reserve selector state
     lesseeName: string; wellSpudDate: string; siteStatus: string; siteTypes: string[];
+    siteTypeOther?: string; // "Other (Specify)" text for Type of Site
     gasFlags: string[]; auditDate: string; auditType: string;
     copySentToFirstNation: string; reportAddressesFacilities: string; reportAddressesVegetation: string;
     reportAddressesHousekeeping: string; reportAddressesProtection: string; reportAddressesSummary: string;
@@ -240,10 +241,12 @@ export interface IogcSectionA {
     q6ResultsIncluded: string; q6Comments: string;
     q7WasteLocation: string; q7ReserveLocation: string; q7ComplianceWithRegs: string;
     q7MudType: string; q7SumpType: string; q7DisposalMethods: string[]; q7RemoteSumpOS: string; q7Comments: string;
+    q7MudTypeOther?: string; q7SumpTypeOther?: string; q7DisposalOther?: string;
     q8LandsprayOnReserve: string; q8ReportAttached: string; q8MeetsCriteria: string;
-    q9TimberMethods: string[]; q9FnNotification: string;
+    q9TimberMethods: string[]; q9FnNotification: string; q9TimberOther?: string;
     q10ProgressiveReclamation: string; q10SlopesContoured: string; q10SoilsRespread: string;
     q10VegetationMethod: string; q10CertifiedSeed: string; q10VegetationEstablishment: string; q10Comments: string;
+    q10VegetationMethodOther?: string;
     q11ConstructionCleanup: string; q11Comments: string;
     highlights?: Record<string, TextHighlight[]>;
     inlineComments?: Record<string, TextComment[]>;
@@ -300,7 +303,7 @@ export interface IogcSectionD {
 
 export interface IogcSectionE {
     q42IogcTerms: string; q42Comments: string; q43OtherRegulations: string; q43Comments: string;
-    q44SummaryNonCompliance: string; q45NonComplianceFollowUp: string;
+    q44SummaryNonCompliance: string; q45NonComplianceFollowUp: string; q45Comments?: string;
     q46OverallCompliance: string; q46Comments: string;
     highlights?: Record<string, TextHighlight[]>;
     inlineComments?: Record<string, TextComment[]>;

@@ -1,7 +1,14 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { CloseIcon, TrashIcon } from './icons';
-import { clearDatabase } from './db';
+import JSZip from 'jszip';
+import { CloseIcon, TrashIcon, FolderOpenIcon, DownloadIcon } from './icons';
+import {
+    clearDatabase, getStorageBreakdown, clearImagesStore, clearThumbnailsStore,
+    getAllImagesRaw, putImageBlob, storeImage, getAllProjectKeys, retrieveProject,
+    storeProject, getAllThumbnails, storeThumbnail, deleteProject, deleteThumbnail,
+} from './db';
+import { getAllPendingSaves, clearPendingSave } from './pendingSaveTracker';
+import { safeGet, safeSet } from './safeStorage';
 import { useTheme } from './ThemeContext';
 import { getAssetUrl } from './SafeImage';
 import ConfirmModal from './ConfirmModal';
@@ -62,13 +69,36 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
     const [usageEstimate, setUsageEstimate] = useState<string | null>(null);
     const [quotaEstimate, setQuotaEstimate] = useState<string | null>(null);
     const [isClearing, setIsClearing] = useState(false);
-    const [showClearConfirm, setShowClearConfirm] = useState(false);
+    const [confirmDialog, setConfirmDialog] = useState<'all' | 'photos' | 'thumbnails' | 'resetPrefs' | null>(null);
+    const [storageBreakdown, setStorageBreakdown] = useState<{
+        photosBytes: number; photoCount: number;
+        thumbnailsBytes: number; thumbnailCount: number;
+        projectsBytes: number; projectCount: number;
+    } | null>(null);
+    const [recentProjectsCount, setRecentProjectsCount] = useState(0);
+    const [pendingSaves, setPendingSaves] = useState<{ filePath: string; since: number }[]>([]);
+    const [brokenLinks, setBrokenLinks] = useState<{ timestamp: number; name: string; filePath: string }[] | null>(null);
+    const [isScanningLinks, setIsScanningLinks] = useState(false);
+    const [isBackingUp, setIsBackingUp] = useState(false);
+    const [isRestoring, setIsRestoring] = useState(false);
+    const dataStatsLoadedRef = useRef(false);
     const [defaults, setDefaults] = useState({ defaultProponent: '', defaultMonitor: '' });
     const [spellCheckLanguages, setSpellCheckLanguages] = useState<string[]>(['en-US', 'en-CA']);
     const [availableLanguages, setAvailableLanguages] = useState<string[]>([]);
     const [spellCheckSaved, setSpellCheckSaved] = useState(false);
     const AUTOSAVE_INTERVAL_KEY = 'xtec_autosave_interval';
     const [autosaveInterval, setAutosaveInterval] = useState<number>(() => parseInt(localStorage.getItem(AUTOSAVE_INTERVAL_KEY) || '30'));
+    // Saving to the server: operational pause switch and version history size.
+    const [serverPaused, setServerPaused] = useState(false);
+    const [versionsBytes, setVersionsBytes] = useState<number | null>(null);
+    useEffect(() => {
+        window.electronAPI?.serverWritesPaused?.().then(v => setServerPaused(!!v)).catch(() => {});
+        window.electronAPI?.versionsStorage?.().then(b => setVersionsBytes(b ?? null)).catch(() => {});
+    }, []);
+    const toggleServerPaused = async () => {
+        const v = await window.electronAPI?.setServerWritesPaused?.(!serverPaused);
+        if (v !== undefined) setServerPaused(!!v);
+    };
     const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
     const [profilePicture, setProfilePicture] = useState<string | null>(() => localStorage.getItem('xtec_profile_picture'));
     const [username, setUsername] = useState('User');
@@ -180,20 +210,268 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
         loadSpellCheckSettings();
     }, []);
 
-    const handleClearData = () => setShowClearConfirm(true);
+    const refreshDataStats = async () => {
+        try {
+            setStorageBreakdown(await getStorageBreakdown());
+        } catch (e) {
+            console.error('Failed to compute storage breakdown', e);
+        }
+        setRecentProjectsCount(safeGet<any[]>('xtec_recent_projects', []).length);
+        setPendingSaves(getAllPendingSaves());
+    };
+
+    useEffect(() => {
+        if (activeTab !== 'data' || dataStatsLoadedRef.current) return;
+        dataStatsLoadedRef.current = true;
+        refreshDataStats();
+    }, [activeTab]);
+
+    const handleClearData = () => setConfirmDialog('all');
 
     const confirmClearData = async () => {
-        setShowClearConfirm(false);
+        const action = confirmDialog;
+        setConfirmDialog(null);
+        if (!action) return;
+
+        if (action === 'all') {
+            setIsClearing(true);
+            try {
+                await clearDatabase();
+                localStorage.removeItem('xtec_recent_projects');
+                localStorage.removeItem('xtec_file_paths');
+                localStorage.removeItem('xtec_pending_saves');
+                toast('Storage cleared. Reloading…', 'success');
+                setTimeout(() => window.location.reload(), 1200);
+            } catch (e) {
+                console.error("Failed to clear storage:", e);
+                toast('An error occurred while clearing storage. Please restart the app manually.', 'error');
+                setIsClearing(false);
+            }
+            return;
+        }
+
+        if (action === 'resetPrefs') {
+            [
+                'xtec_display_scale', 'xtec_media_player_enabled', 'xtec_media_player_position',
+                'xtec_general_settings', 'xtec_spellcheck_languages', 'xtec_profile_picture',
+                'xtec_theme', 'xtec_landing_photo_preset', 'xtec_landing_photo',
+                'xtec_landing_photo_position', 'xtec_landing_photo_zoom', 'xtec_autosave_interval',
+                'xtec_current_username',
+            ].forEach(k => localStorage.removeItem(k));
+            toast('Preferences reset. Reloading…', 'success');
+            setTimeout(() => window.location.reload(), 1200);
+            return;
+        }
+
+        // 'photos' / 'thumbnails' — selective, non-reloading clears
         setIsClearing(true);
         try {
-            await clearDatabase();
-            localStorage.removeItem('xtec_recent_projects');
-            toast('Storage cleared. Reloading…', 'success');
+            if (action === 'photos') {
+                await clearImagesStore();
+                toast('Cached photos cleared.', 'success');
+            } else if (action === 'thumbnails') {
+                await clearThumbnailsStore();
+                toast('Cached thumbnails cleared.', 'success');
+            }
+            await refreshDataStats();
+        } catch (e) {
+            console.error('Failed to clear data:', e);
+            toast('An error occurred. Please try again.', 'error');
+        } finally {
+            setIsClearing(false);
+        }
+    };
+
+    const scanForBrokenLinks = async () => {
+        if (!window.electronAPI?.checkPathExists) {
+            toast('Link checking is only available in the desktop app.', 'error');
+            return;
+        }
+        setIsScanningLinks(true);
+        try {
+            const recentProjects = safeGet<{ timestamp: number; name: string }[]>('xtec_recent_projects', []);
+            const filePaths = safeGet<Record<string, string>>('xtec_file_paths', {});
+            const results: { timestamp: number; name: string; filePath: string }[] = [];
+            for (const proj of recentProjects) {
+                const fp = filePaths[String(proj.timestamp)];
+                if (!fp) continue;
+                const exists = await window.electronAPI.checkPathExists(fp);
+                if (!exists) results.push({ timestamp: proj.timestamp, name: proj.name, filePath: fp });
+            }
+            setBrokenLinks(results);
+            if (results.length === 0) toast('No broken file links found.', 'success');
+        } catch (e) {
+            console.error('Broken link scan failed', e);
+            toast('Could not complete the scan.', 'error');
+        } finally {
+            setIsScanningLinks(false);
+        }
+    };
+
+    const removeBrokenLink = async (timestamp: number) => {
+        try {
+            const recentProjects = safeGet<any[]>('xtec_recent_projects', []).filter(p => p.timestamp !== timestamp);
+            safeSet('xtec_recent_projects', JSON.stringify(recentProjects));
+            const filePaths = safeGet<Record<string, string>>('xtec_file_paths', {});
+            delete filePaths[String(timestamp)];
+            safeSet('xtec_file_paths', JSON.stringify(filePaths));
+            await Promise.all([deleteProject(timestamp).catch(() => {}), deleteThumbnail(timestamp).catch(() => {})]);
+            setBrokenLinks(prev => prev?.filter(b => b.timestamp !== timestamp) ?? null);
+            setRecentProjectsCount(c => Math.max(0, c - 1));
+            toast('Removed broken link.', 'success');
+        } catch (e) {
+            console.error('Failed to remove broken link', e);
+            toast('Failed to remove link.', 'error');
+        }
+    };
+
+    const handleDismissPending = (filePath: string) => {
+        clearPendingSave(filePath);
+        setPendingSaves(prev => prev.filter(p => p.filePath !== filePath));
+    };
+
+    const handleRevealPending = async (filePath: string) => {
+        const res = await window.electronAPI?.showItemInFolder?.(filePath);
+        if (!res?.success) toast('Could not locate that file — it may have been moved or deleted.', 'error');
+    };
+
+    const handleOpenDataFolder = async () => {
+        if (!window.electronAPI?.openUserDataFolder) {
+            toast('This is only available in the desktop app.', 'error');
+            return;
+        }
+        await window.electronAPI.openUserDataFolder();
+    };
+
+    const BACKUP_APP_ID = 'xtec-digital-reporting-backup';
+
+    const handleBackupAll = async () => {
+        if (!window.electronAPI?.saveZipFile) {
+            toast('Backup is only available in the desktop app.', 'error');
+            return;
+        }
+        setIsBackingUp(true);
+        try {
+            const zip = new JSZip();
+            zip.file('manifest.json', JSON.stringify({ app: BACKUP_APP_ID, version: '1.0', createdAt: new Date().toISOString() }, null, 2));
+            zip.file('recentProjects.json', localStorage.getItem('xtec_recent_projects') ?? '[]');
+            zip.file('filePaths.json', localStorage.getItem('xtec_file_paths') ?? '{}');
+
+            const projectsFolder = zip.folder('projects')!;
+            const projectKeys = await getAllProjectKeys();
+            for (const key of projectKeys) {
+                const data = await retrieveProject(key);
+                if (data !== undefined) projectsFolder.file(`${key}.json`, JSON.stringify(data));
+            }
+
+            const thumbsFolder = zip.folder('thumbnails')!;
+            const thumbnails = await getAllThumbnails();
+            thumbnails.forEach((dataUrl, id) => thumbsFolder.file(`${id}.json`, JSON.stringify(dataUrl)));
+
+            const imagesFolder = zip.folder('images')!;
+            const images = await getAllImagesRaw();
+            for (const [id, value] of images) {
+                const safeId = String(id).replace(/[\\/]/g, '_');
+                if (typeof value === 'string') {
+                    imagesFolder.file(`${safeId}.txt`, value);
+                } else {
+                    const ext = (value.type?.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin';
+                    imagesFolder.file(`${safeId}.${ext}`, value);
+                }
+            }
+
+            const buffer = await zip.generateAsync({ type: 'arraybuffer' });
+            const filename = `xtec_backup_${new Date().toISOString().slice(0, 10)}.zip`;
+            const result = await window.electronAPI.saveZipFile(buffer, filename);
+            if (result?.success) {
+                toast('Backup saved.', 'success');
+            } else if (result?.error) {
+                toast(`Backup failed — ${result.error}`, 'error');
+            }
+        } catch (e) {
+            console.error('Backup failed', e);
+            toast('Backup failed. Please try again.', 'error');
+        } finally {
+            setIsBackingUp(false);
+        }
+    };
+
+    const handleRestoreBackup = async () => {
+        if (!window.electronAPI?.openPackageFile) {
+            toast('Restore is only available in the desktop app.', 'error');
+            return;
+        }
+        setIsRestoring(true);
+        try {
+            const picked = await window.electronAPI.openPackageFile();
+            if (!picked?.success || !picked.data) {
+                if (picked?.error) toast(`Restore failed — ${picked.error}`, 'error');
+                return;
+            }
+            const binary = atob(picked.data);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const zip = await JSZip.loadAsync(bytes);
+
+            const manifestFile = zip.file('manifest.json');
+            const manifest = manifestFile ? JSON.parse(await manifestFile.async('string')) : null;
+            if (!manifest || manifest.app !== BACKUP_APP_ID) {
+                toast('That file is not a recognized X-TES backup.', 'error');
+                return;
+            }
+
+            const recentFile = zip.file('recentProjects.json');
+            if (recentFile) {
+                const restoredList = JSON.parse(await recentFile.async('string')) as any[];
+                const currentList = safeGet<any[]>('xtec_recent_projects', []);
+                const byTimestamp = new Map<number, any>();
+                currentList.forEach(p => byTimestamp.set(p.timestamp, p));
+                restoredList.forEach(p => byTimestamp.set(p.timestamp, p));
+                const merged = Array.from(byTimestamp.values()).sort((a, b) => b.timestamp - a.timestamp);
+                safeSet('xtec_recent_projects', JSON.stringify(merged));
+            }
+
+            const filePathsFile = zip.file('filePaths.json');
+            if (filePathsFile) {
+                const restoredPaths = JSON.parse(await filePathsFile.async('string'));
+                const currentPaths = safeGet<Record<string, string>>('xtec_file_paths', {});
+                safeSet('xtec_file_paths', JSON.stringify({ ...currentPaths, ...restoredPaths }));
+            }
+
+            const projectFiles = zip.folder('projects')?.file(/\.json$/) ?? [];
+            for (const f of projectFiles) {
+                const id = parseInt(f.name.split('/').pop()!.replace('.json', ''), 10);
+                if (!Number.isFinite(id)) continue;
+                await storeProject(id, JSON.parse(await f.async('string')));
+            }
+
+            const thumbFiles = zip.folder('thumbnails')?.file(/\.json$/) ?? [];
+            for (const f of thumbFiles) {
+                const id = parseInt(f.name.split('/').pop()!.replace('.json', ''), 10);
+                if (!Number.isFinite(id)) continue;
+                await storeThumbnail(id, JSON.parse(await f.async('string')));
+            }
+
+            const imageFiles = zip.folder('images')?.file(/.+/) ?? [];
+            for (const f of imageFiles) {
+                const base = f.name.split('/').pop()!;
+                const dotIdx = base.lastIndexOf('.');
+                const id = dotIdx > -1 ? base.slice(0, dotIdx) : base;
+                const ext = dotIdx > -1 ? base.slice(dotIdx + 1) : '';
+                if (ext === 'txt') {
+                    await storeImage(id, await f.async('string'));
+                } else {
+                    await putImageBlob(id, await f.async('blob'));
+                }
+            }
+
+            toast('Backup restored. Reloading…', 'success');
             setTimeout(() => window.location.reload(), 1200);
         } catch (e) {
-            console.error("Failed to clear storage:", e);
-            toast('An error occurred while clearing storage. Please restart the app manually.', 'error');
-            setIsClearing(false);
+            console.error('Restore failed', e);
+            toast('Restore failed — the file may be corrupted or is not an X-TES backup.', 'error');
+        } finally {
+            setIsRestoring(false);
         }
     };
 
@@ -305,6 +583,12 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
 
     const selectClass = "w-full text-sm pl-3 pr-8 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#252525] text-gray-800 dark:text-white focus:ring-2 focus:ring-[#007D8C]/40 focus:border-[#007D8C] outline-none transition cursor-pointer appearance-none";
     const selectChevron = <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2.5 text-gray-400 dark:text-gray-500"><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/></svg></div>;
+
+    const formatBytes = (bytes: number): string => {
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    };
 
     return (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -422,6 +706,23 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                                             {selectChevron}
                                         </div>
                                     </div>
+                                </div>
+
+                                <div>
+                                    <SectionLabel>Saving to the Server</SectionLabel>
+                                    <div className="flex items-center justify-between py-3 gap-4">
+                                        <div>
+                                            <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Pause saving to the server</p>
+                                            <p className="text-xs text-gray-500 dark:text-gray-400">Saves stay on this PC and upload when turned back on. Use this during server maintenance or if IT asks.</p>
+                                        </div>
+                                        <button onClick={toggleServerPaused} role="switch" aria-checked={serverPaused}
+                                            className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${serverPaused ? 'bg-amber-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
+                                            <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${serverPaused ? 'translate-x-5' : 'translate-x-0'}`} />
+                                        </button>
+                                    </div>
+                                    {versionsBytes != null && (
+                                        <p className="text-xs text-gray-500 dark:text-gray-400">Version history on this PC uses {versionsBytes > 1e9 ? `${(versionsBytes / 1e9).toFixed(1)} GB` : `${Math.round(versionsBytes / 1e6)} MB`} (10 recent versions plus one per day for 30 days, per report).</p>
+                                    )}
                                 </div>
 
                                 <div>
@@ -572,24 +873,148 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                                             </span>
                                         </div>
                                         {usageEstimate && quotaEstimate && (
-                                            <div className="w-full h-1.5 bg-gray-200 dark:bg-white/10 rounded-full overflow-hidden">
+                                            <div className="w-full h-1.5 bg-gray-200 dark:bg-white/10 rounded-full overflow-hidden mb-3">
                                                 <div className="h-full bg-[#007D8C] rounded-full transition-all" style={{ width: `${Math.min((parseFloat(usageEstimate) / parseFloat(quotaEstimate)) * 100, 100)}%` }} />
+                                            </div>
+                                        )}
+                                        {storageBreakdown ? (
+                                            <div className="space-y-1.5 pt-1 border-t border-gray-200 dark:border-white/10 mt-1">
+                                                {[
+                                                    { label: 'Photos', bytes: storageBreakdown.photosBytes, count: storageBreakdown.photoCount, unit: 'photo' },
+                                                    { label: 'Thumbnails', bytes: storageBreakdown.thumbnailsBytes, count: storageBreakdown.thumbnailCount, unit: 'thumbnail' },
+                                                    { label: 'Cached project drafts', bytes: storageBreakdown.projectsBytes, count: storageBreakdown.projectCount, unit: 'project' },
+                                                ].map(row => (
+                                                    <div key={row.label} className="flex items-center justify-between text-xs pt-1.5">
+                                                        <span className="text-gray-500 dark:text-gray-400">{row.label} <span className="text-gray-400 dark:text-gray-500">({row.count} {row.unit}{row.count === 1 ? '' : 's'})</span></span>
+                                                        <span className="text-gray-600 dark:text-gray-300 font-medium">{formatBytes(row.bytes)}</span>
+                                                    </div>
+                                                ))}
+                                                <div className="flex items-center justify-between text-xs pt-1.5">
+                                                    <span className="text-gray-500 dark:text-gray-400">Recent Projects list</span>
+                                                    <span className="text-gray-600 dark:text-gray-300 font-medium">{recentProjectsCount} project{recentProjectsCount === 1 ? '' : 's'}</span>
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <p className="text-xs text-gray-400 dark:text-gray-500 pt-1">Calculating breakdown…</p>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {pendingSaves.length > 0 && (
+                                    <div>
+                                        <SectionLabel danger>Failed Saves</SectionLabel>
+                                        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 rounded-xl p-4 space-y-2">
+                                            <p className="text-xs text-amber-700 dark:text-amber-400 mb-2">
+                                                These project files were still failing to save the last time they were open. Reopen and save again to make sure your changes are on disk.
+                                            </p>
+                                            {pendingSaves.map(p => (
+                                                <div key={p.filePath} className="flex items-center justify-between gap-3 bg-white dark:bg-white/5 rounded-lg px-3 py-2 border border-amber-200/60 dark:border-amber-800/40">
+                                                    <div className="min-w-0">
+                                                        <p className="text-xs font-medium text-gray-700 dark:text-gray-200 truncate" title={p.filePath}>{p.filePath}</p>
+                                                        <p className="text-[11px] text-gray-400 dark:text-gray-500">Since {new Date(p.since).toLocaleString()}</p>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 flex-shrink-0">
+                                                        <button onClick={() => handleRevealPending(p.filePath)} className="text-xs text-[#007D8C] hover:underline">Locate</button>
+                                                        <button onClick={() => handleDismissPending(p.filePath)} className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">Dismiss</button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div>
+                                    <SectionLabel>Recent Projects & File Links</SectionLabel>
+                                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                                        Find Recent Projects entries whose linked file has been moved, renamed, or deleted from disk.
+                                    </p>
+                                    <div className="bg-gray-50 dark:bg-white/5 rounded-xl p-4 border border-gray-200 dark:border-white/10 space-y-3">
+                                        <button onClick={scanForBrokenLinks} disabled={isScanningLinks} className="bg-white dark:bg-white/10 hover:bg-gray-100 dark:hover:bg-white/20 disabled:opacity-60 border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 text-sm font-medium py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                            {isScanningLinks ? <span>Scanning…</span> : <span>Scan for broken links</span>}
+                                        </button>
+                                        {brokenLinks && brokenLinks.length > 0 && (
+                                            <div className="space-y-2 pt-1">
+                                                {brokenLinks.map(b => (
+                                                    <div key={b.timestamp} className="flex items-center justify-between gap-3 bg-white dark:bg-white/5 rounded-lg px-3 py-2 border border-gray-200 dark:border-white/10">
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-medium text-gray-700 dark:text-gray-200 truncate">{b.name || 'Untitled Project'}</p>
+                                                            <p className="text-[11px] text-gray-400 dark:text-gray-500 truncate" title={b.filePath}>{b.filePath}</p>
+                                                        </div>
+                                                        <button onClick={() => removeBrokenLink(b.timestamp)} className="text-xs text-red-500 hover:underline flex-shrink-0">Remove link</button>
+                                                    </div>
+                                                ))}
                                             </div>
                                         )}
                                     </div>
                                 </div>
 
                                 <div>
-                                    <SectionLabel danger>Danger Zone</SectionLabel>
-                                    <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-xl p-4">
-                                        <p className="text-sm font-semibold text-red-800 dark:text-red-300 mb-1">Clear All Local Data</p>
-                                        <p className="text-xs text-red-600 dark:text-red-400 mb-4">
-                                            Deletes all projects from Recent Projects and removes cached photos from the internal database.<br/><br/>
-                                            <strong>Files saved to your hard drive are not affected.</strong>
-                                        </p>
-                                        <button onClick={handleClearData} disabled={isClearing} className="bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-sm font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
-                                            {isClearing ? <span>Clearing…</span> : <><TrashIcon className="h-4 w-4" /><span>Clear Recent Projects & Photos</span></>}
+                                    <SectionLabel>Backup & Restore</SectionLabel>
+                                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                                        Save every cached project, photo, and thumbnail to a single file, or restore one on this or another computer.
+                                    </p>
+                                    <div className="bg-gray-50 dark:bg-white/5 rounded-xl p-4 border border-gray-200 dark:border-white/10 flex flex-wrap gap-2">
+                                        <button onClick={handleBackupAll} disabled={isBackingUp} className="bg-white dark:bg-white/10 hover:bg-gray-100 dark:hover:bg-white/20 disabled:opacity-60 border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 text-sm font-medium py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                            <DownloadIcon className="h-4 w-4" />
+                                            <span>{isBackingUp ? 'Backing up…' : 'Backup All Local Data'}</span>
                                         </button>
+                                        <button onClick={handleRestoreBackup} disabled={isRestoring} className="bg-white dark:bg-white/10 hover:bg-gray-100 dark:hover:bg-white/20 disabled:opacity-60 border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 text-sm font-medium py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                            <FolderOpenIcon className="h-4 w-4" />
+                                            <span>{isRestoring ? 'Restoring…' : 'Restore from Backup…'}</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <SectionLabel>Support</SectionLabel>
+                                    <div className="bg-gray-50 dark:bg-white/5 rounded-xl p-4 border border-gray-200 dark:border-white/10">
+                                        <button onClick={handleOpenDataFolder} className="bg-white dark:bg-white/10 hover:bg-gray-100 dark:hover:bg-white/20 border border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 text-sm font-medium py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                            <FolderOpenIcon className="h-4 w-4" />
+                                            <span>Open App Data Folder</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <SectionLabel danger>Danger Zone</SectionLabel>
+                                    <div className="space-y-3">
+                                        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-xl p-4">
+                                            <p className="text-sm font-semibold text-red-800 dark:text-red-300 mb-1">Clear Cached Photos</p>
+                                            <p className="text-xs text-red-600 dark:text-red-400 mb-4">
+                                                Frees the most space. Recent Projects stay listed, but reopening one will show empty photo slots until it's re-saved. <strong>Files on your hard drive are not affected.</strong>
+                                            </p>
+                                            <button onClick={() => setConfirmDialog('photos')} disabled={isClearing} className="bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-sm font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                                <TrashIcon className="h-4 w-4" /><span>Clear Cached Photos</span>
+                                            </button>
+                                        </div>
+                                        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-xl p-4">
+                                            <p className="text-sm font-semibold text-red-800 dark:text-red-300 mb-1">Clear Cached Thumbnails</p>
+                                            <p className="text-xs text-red-600 dark:text-red-400 mb-4">
+                                                Regenerated automatically next time each project is saved. Recent Projects will show generic icons until then.
+                                            </p>
+                                            <button onClick={() => setConfirmDialog('thumbnails')} disabled={isClearing} className="bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-sm font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                                <TrashIcon className="h-4 w-4" /><span>Clear Thumbnails</span>
+                                            </button>
+                                        </div>
+                                        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-xl p-4">
+                                            <p className="text-sm font-semibold text-red-800 dark:text-red-300 mb-1">Reset Preferences</p>
+                                            <p className="text-xs text-red-600 dark:text-red-400 mb-4">
+                                                Resets theme, wallpaper, spell check languages, display scale, and other preferences to defaults. <strong>Does not touch your photos or projects.</strong>
+                                            </p>
+                                            <button onClick={() => setConfirmDialog('resetPrefs')} className="bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-sm font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                                <TrashIcon className="h-4 w-4" /><span>Reset Preferences</span>
+                                            </button>
+                                        </div>
+                                        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-xl p-4">
+                                            <p className="text-sm font-semibold text-red-800 dark:text-red-300 mb-1">Clear All Local Data</p>
+                                            <p className="text-xs text-red-600 dark:text-red-400 mb-4">
+                                                Deletes all projects from Recent Projects and removes cached photos from the internal database.<br/><br/>
+                                                <strong>Files saved to your hard drive are not affected.</strong>
+                                            </p>
+                                            <button onClick={handleClearData} disabled={isClearing} className="bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-sm font-semibold py-2 px-4 rounded-lg inline-flex items-center gap-2 transition">
+                                                {isClearing ? <span>Clearing…</span> : <><TrashIcon className="h-4 w-4" /><span>Clear Recent Projects & Photos</span></>}
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -598,14 +1023,29 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                     </div>
                 </div>
             </div>
-            {showClearConfirm && (
+            {confirmDialog && (
                 <ConfirmModal
-                    title="Clear all data?"
-                    message="All recent projects and photos will be permanently deleted. Files already saved to your computer will NOT be affected. This action cannot be undone."
-                    confirmLabel="Clear All"
+                    title={
+                        confirmDialog === 'all' ? 'Clear all data?' :
+                        confirmDialog === 'photos' ? 'Clear cached photos?' :
+                        confirmDialog === 'thumbnails' ? 'Clear cached thumbnails?' :
+                        'Reset preferences?'
+                    }
+                    message={
+                        confirmDialog === 'all' ? 'All recent projects and photos will be permanently deleted. Files already saved to your computer will NOT be affected. This action cannot be undone.' :
+                        confirmDialog === 'photos' ? 'All cached photos will be permanently deleted from the internal database. Recent Projects entries stay listed but will show empty photo slots until re-saved. Files already saved to your computer will NOT be affected.' :
+                        confirmDialog === 'thumbnails' ? 'All cached thumbnails will be deleted. They will regenerate automatically the next time each project is saved.' :
+                        'Theme, wallpaper, spell check languages, display scale, and other preferences will be reset to their defaults. Your photos and projects are not affected.'
+                    }
+                    confirmLabel={
+                        confirmDialog === 'all' ? 'Clear All' :
+                        confirmDialog === 'photos' ? 'Clear Photos' :
+                        confirmDialog === 'thumbnails' ? 'Clear Thumbnails' :
+                        'Reset Preferences'
+                    }
                     destructive
                     onConfirm={confirmClearData}
-                    onCancel={() => setShowClearConfirm(false)}
+                    onCancel={() => setConfirmDialog(null)}
                 />
             )}
         </div>

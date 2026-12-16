@@ -1,1502 +1,798 @@
-'use strict';
-
+// IOGC Surface Lease Environmental Audit — PDF in X-Terra's report format.
+//
+// Lays out the same pages as the final audit reports (title page, package
+// contents, 1. cover sheet, 2. audit Sections A–F, 3. limitations) and fills
+// them in from the audit data. Uploaded Section F PDFs are appended after.
+// Runs in the Electron main process (Node); bundled by `npm run bundle:iogc`.
 const path = require('path');
 const fs = require('fs');
 const { PDFDocument } = require('pdf-lib');
 
 function requireJspdf() {
-  return require('jspdf');
+    try { return require('jspdf'); } catch { return require('jspdf/dist/jspdf.node.min.js'); }
 }
-
 const { jsPDF } = requireJspdf();
 
-// ─── Layout constants ─────────────────────────────────────────────────────────
-const BORDER = 12.7;
-const PAD    = 4;
-const CM     = BORDER + PAD;  // content left/right margin
+// ─── Page geometry (mm, US Letter) — measured from the final report ─────────
+const L = 25.4;              // left margin
+const R = 203.4;             // right edge of tables / text
+const W = R - L;             // content width
+const TOP = 30;              // content starts below the logo
+const MAX_Y = 252;           // content must end above the footer rule
+const NUM_W = 9.8;           // question-number column
+const PAD = 1.8;             // cell padding (x)
+const BOX = 2.6;             // checkbox size
 
-const TEAL       = [0, 125, 140];  // #007D8C
-const BLACK      = [0, 0, 0];
-const WHITE      = [255, 255, 255];
-const LIGHT_LINE = [210, 210, 210];
-const NUM_BG     = [230, 244, 246]; // #a5dce4 very light teal
-const COMMENT_BG = [240, 249, 250]; // faint teal tint for comments
-const GRAY_HDR   = [230, 244, 246]; // #E6F4F6 very light teal (replaces grey)
+const TEAL = [0, 125, 140];
+const HDR_FILL = [201, 228, 233];
+const GREY_TEXT = [110, 110, 110];
+const BLACK = [0, 0, 0];
 
-const LW_BOX   = 0.4;
-const LW_GRID  = 0.3;
-const LW_INNER = 0.2;
-const LW_LIGHT = 0.12;
-const BOX_PAD  = 3;
-const NUM_W    = 12;
-const ROW_HDR  = 5.5;
-const CHK      = 2.5;
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function getPageDims(doc) {
-    const pw = doc.internal.pageSize.getWidth();
-    const ph = doc.internal.pageSize.getHeight();
-    return { pw, ph, cw: pw - CM * 2, maxY: ph - CM - 8 };
+// ─── Fonts: Calibri (as in the Word reports) when available, else Helvetica ──
+let FONT = 'helvetica';
+function loadFonts(doc) {
+    const dir = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
+    const files = { normal: 'calibril.ttf', bold: 'calibrib.ttf', italic: 'calibrili.ttf' };
+    try {
+        for (const [style, file] of Object.entries(files)) {
+            const p = path.join(dir, file);
+            if (!fs.existsSync(p)) throw new Error('missing ' + file);
+            doc.addFileToVFS(file, fs.readFileSync(p).toString('base64'));
+            doc.addFont(file, 'Calibri', style);
+        }
+        FONT = 'Calibri';
+    } catch { FONT = 'helvetica'; }
 }
+const font = (doc, style = 'normal', size = 11, color = BLACK) => {
+    doc.setFont(FONT, style); doc.setFontSize(size); doc.setTextColor(...color);
+};
+const lineH = size => size * 0.3528 * 1.18;
 
 function loadImage(assetsDir, fileName) {
     try {
         const p = path.join(assetsDir, fileName);
         if (!fs.existsSync(p)) return null;
-        const buf = fs.readFileSync(p);
         const ext = path.extname(fileName).toLowerCase();
-        const mime = ext === '.png' ? 'image/png' : 'image/jpeg';
-        return `data:${mime};base64,${buf.toString('base64')}`;
+        return `data:${ext === '.png' ? 'image/png' : 'image/jpeg'};base64,${fs.readFileSync(p).toString('base64')}`;
     } catch { return null; }
 }
 
-function drawFooter(doc, data) {
-    const { pw, ph } = getPageDims(doc);
-    const fy = ph - BORDER - 4;
-    doc.setDrawColor(...TEAL); doc.setLineWidth(0.5);
-    doc.line(BORDER, fy, pw - BORDER, fy);
-    doc.setFontSize(6); doc.setFont('times', 'normal'); doc.setTextColor(100, 100, 100);
-    const loc  = data.cover?.legalLocation || data.location || '';
-    const info = `Surface Lease Audit: ${loc}   Project #: ${data.projectNumber}   Client: ${data.cover?.lesseeName || ''}   Date: ${data.reportDate || ''}`;
-    doc.text(info, pw / 2, fy + 3, { align: 'center' });
-    doc.setTextColor(...BLACK);
-}
+// ─── Value helpers ──────────────────────────────────────────────────────────
+const str = v => (v == null ? '' : String(v)).trim();
+/** Answer text as written in the reports ("N/A" → "Not applicable"). */
+const ans = v => { const s = str(v); return /^(n\/?a)$/i.test(s) ? 'Not applicable' : s; };
+const isYes = v => /^yes/i.test(str(v));
+const inComp = v => /^(in compliance|compliant)/i.test(str(v));
 
-function drawPageHeader(doc, logoBase64) {
-    if (logoBase64) {
-        doc.addImage(logoBase64, 'JPEG', BORDER, BORDER, 30, 8);
-    }
-}
-
-function drawSectionBar(doc, title, y, _cw) {
-    y += 4;
-    doc.setFontSize(10.5); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-    doc.text(title, CM, y);
-    doc.setTextColor(...BLACK);
-    return y + 7;
-}
-
-function drawSubHeader(doc, title, y, _cw) {
-    y += 3;
-    doc.setFontSize(9.5); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-    doc.text(title, CM, y);
-    doc.setTextColor(...BLACK);
-    return y + 5;
-}
-
-function drawGrayRow(doc, text, x, y, w) {
-    doc.setFillColor(...GRAY_HDR); doc.setDrawColor(...TEAL); doc.setLineWidth(LW_INNER);
-    doc.rect(x, y, w, ROW_HDR, 'FD');
-    doc.setFontSize(8.5); doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-    doc.text(text, x + BOX_PAD, y + ROW_HDR - 1.5);
-    return y + ROW_HDR;
-}
-
-function drawCoverBox(doc, title, x, y, w, contentH) {
-    drawGrayRow(doc, title, x, y, w);
-    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_BOX);
-    doc.rect(x, y, w, ROW_HDR + contentH, 'S');
-    return { iy: y + ROW_HDR + BOX_PAD, ey: y + ROW_HDR + contentH };
-}
-
-function drawRadio(doc, value, options, x, y) {
-    doc.setFontSize(8); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-    let cx = x;
-    for (const opt of options) {
-        const checked = opt === value;
-        if (checked) {
-            doc.setFillColor(...TEAL); doc.setDrawColor(...TEAL); doc.setLineWidth(0.25);
-            doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'FD');
-            doc.setDrawColor(...WHITE); doc.setLineWidth(0.45);
-            const bx = cx, by = y - CHK + 0.3;
-            doc.line(bx + 0.4, by + 1.7, bx + 1.0, by + 2.2);
-            doc.line(bx + 1.0, by + 2.2, bx + 2.1, by + 0.4);
-        } else {
-            doc.setDrawColor(...BLACK); doc.setLineWidth(0.2);
-            doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'S');
-        }
-        doc.setTextColor(...BLACK);
-        doc.text(opt, cx + CHK + 1.5, y);
-        cx += doc.getTextWidth(opt) + CHK + 5.5;
-    }
-    return 4;
-}
-
-function drawCheckbox(doc, selected, options, x, y) {
-    doc.setFontSize(8); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-    let cx = x;
-    for (const opt of options) {
-        const chkd = selected.includes(opt);
-        if (chkd) {
-            doc.setFillColor(...TEAL); doc.setDrawColor(...TEAL); doc.setLineWidth(0.25);
-            doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'FD');
-            doc.setDrawColor(...WHITE); doc.setLineWidth(0.45);
-            const bx = cx, by = y - CHK + 0.3;
-            doc.line(bx + 0.4, by + 1.7, bx + 1.0, by + 2.2);
-            doc.line(bx + 1.0, by + 2.2, bx + 2.1, by + 0.4);
-        } else {
-            doc.setDrawColor(...BLACK); doc.setLineWidth(0.2);
-            doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'S');
-        }
-        doc.setTextColor(...BLACK);
-        doc.text(opt, cx + CHK + 1.5, y);
-        cx += doc.getTextWidth(opt) + CHK + 8;
-    }
-    return 4;
-}
-
-function drawLabelRadioRight(doc, label, value, options, x, y, fullW) {
-    doc.setFontSize(8); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-    doc.text(label, x, y);
-    const totalOptW = options.reduce((a, o) => a + doc.getTextWidth(o) + CHK + 7, 0);
-    let cx = x + fullW - totalOptW;
-    for (const opt of options) {
-        const checked = opt === value || (opt === 'Included' && (value === 'Yes' || value === 'Included')) ||
-                        (opt === 'Not Included' && (value === 'No' || value === 'Not Included'));
-        if (checked) {
-            doc.setFillColor(...TEAL); doc.setDrawColor(...TEAL); doc.setLineWidth(0.25);
-            doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'FD');
-            doc.setDrawColor(...WHITE); doc.setLineWidth(0.45);
-            const bx = cx, by = y - CHK + 0.3;
-            doc.line(bx + 0.4, by + 1.7, bx + 1.0, by + 2.2);
-            doc.line(bx + 1.0, by + 2.2, bx + 2.1, by + 0.4);
-        } else {
-            doc.setDrawColor(...BLACK); doc.setLineWidth(0.2);
-            doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'S');
-        }
-        doc.setTextColor(...BLACK);
-        doc.text(opt, cx + CHK + 1.5, y);
-        cx += doc.getTextWidth(opt) + CHK + 7;
-    }
-    return 4;
-}
-
-function drawLV(doc, label, value, x, y, maxW, fontSize) {
-    fontSize = fontSize || 9;
-    doc.setFontSize(fontSize);
-    const lbl = `${label}: `;
-    doc.setFont('times', 'bold'); doc.text(lbl, x, y);
-    const lw = doc.getTextWidth(lbl);
-    doc.setFont('times', 'normal');
-    const lines = doc.splitTextToSize(value || '', Math.max(maxW - lw - 1, 30));
-    doc.text(lines, x + lw, y);
-    return doc.getTextDimensions(lines).h + 0.5;
-}
-
-// ─── Question drawing ─────────────────────────────────────────────────────────
-
-function measureQ(doc, qText, fields, cw, showEmpty) {
-    const innerW = cw - NUM_W - BOX_PAD * 2;
-    doc.setFontSize(9);
-    const primary = fields.find(f => f.primary);
-    const qLine = primary ? `${qText}  ${primary.value || ''}` : qText;
-    doc.setFont('times', 'bold');
-    const qLines = doc.splitTextToSize(qLine, innerW);
-    let h = doc.getTextDimensions(qLines).h + 1.5;
-    doc.setFontSize(8);
-    for (const f of fields) {
-        if (f.primary) continue;
-        if (f.type === 'radio' || f.type === 'checkbox' || f.type === 'rating') {
-            h += 6.5; // 5mm row + 1.5mm spacing gap
-        } else {
-            if (!showEmpty && (!f.value || !f.value.trim())) continue;
-            const isComment = f.label.toLowerCase().startsWith('comment');
-            doc.setFont('times', 'bold');
-            const lbl = `${f.label}: `;
-            const lw = doc.getTextWidth(lbl);
-            doc.setFont('times', 'normal');
-            if (f.value && f.value.trim()) {
-                const availW = isComment ? innerW - 2 : innerW - lw;
-                const vLines = doc.splitTextToSize(f.value, Math.max(availW, 20));
-                h += doc.getTextDimensions(vLines).h + (isComment ? 3.5 : 2.5); // +1.5 for gap
-            } else {
-                h += 6; // 4.5mm + 1.5mm spacing gap
-            }
-        }
-    }
-    return h + BOX_PAD * 2 + 4;
-}
-
-function drawQ(doc, num, qText, fields, boxTop, cw, showEmpty) {
-    const numX     = CM + BOX_PAD;
-    const contentX = CM + NUM_W + BOX_PAD;
-    const contentW = cw - NUM_W - BOX_PAD * 2;
-    let y = boxTop + BOX_PAD + 2;
-    const primary = fields.find(f => f.primary);
-    doc.setFontSize(9); doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-    doc.text(`${num}.`, numX, y);
-    if (primary && primary.value) {
-        const qLabel = `${qText}  `;
-        doc.setFontSize(9); doc.setFont('times', 'bold');
-        doc.text(qLabel, contentX, y);
-        const qlW = doc.getTextWidth(qLabel);
-        doc.setFont('times', 'normal'); doc.setTextColor(60, 60, 60);
-        const valLines = doc.splitTextToSize(primary.value, Math.max(contentW - qlW - 1, 20));
-        doc.text(valLines, contentX + qlW, y);
-        doc.setTextColor(...BLACK);
-        y += doc.getTextDimensions(valLines).h + 1.5;
-    } else {
-        doc.setFontSize(9); doc.setFont('times', 'bold');
-        const qLines = doc.splitTextToSize(qText, contentW);
-        doc.text(qLines, contentX, y);
-        y += doc.getTextDimensions(qLines).h + 1.5;
-    }
-    const hasVisibleSubfields = fields.some(f =>
-        !f.primary && (showEmpty || f.value?.trim() || f.type === 'radio' || f.type === 'checkbox' || f.type === 'rating')
-    );
-    if (hasVisibleSubfields) {
-        // Thin separator between question text and its sub-fields
-        doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(0.12);
-        doc.line(CM + NUM_W, y + 0.5, CM + cw, y + 0.5);
-        y += 1;
-    }
-    doc.setFontSize(8);
-    for (const f of fields) {
-        if (f.primary) continue;
-        const isComment = f.label.toLowerCase().startsWith('comment');
-        if ((f.type === 'radio' || f.type === 'rating') && f.options) {
-            // Thin divider before each sub-field
-            doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(0.12);
-            doc.line(CM + NUM_W, y + 0.5, CM + cw, y + 0.5);
-            y += 1.5;
-            doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-            const lbl = `${f.label}: `;
-            doc.text(lbl, contentX, y + 3.5);
-            drawRadio(doc, f.value, f.options, contentX + doc.getTextWidth(lbl), y + 3.5);
-            y += 5;
-        } else if (f.type === 'checkbox' && f.options) {
-            doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(0.12);
-            doc.line(CM + NUM_W, y + 0.5, CM + cw, y + 0.5);
-            y += 1.5;
-            doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-            const lbl = `${f.label}: `;
-            doc.text(lbl, contentX, y + 3.5);
-            const sel = f.value ? f.value.split('||') : [];
-            drawCheckbox(doc, sel, f.options, contentX + doc.getTextWidth(lbl), y + 3.5);
-            y += 5;
-        } else {
-            if (!showEmpty && (!f.value || !f.value.trim())) continue;
-            if (isComment && f.value?.trim()) {
-                y += 1.5;
-                const comLines = doc.splitTextToSize(f.value, contentW - 4);
-                const comH = doc.getTextDimensions(comLines).h + 4;
-                doc.setFillColor(...COMMENT_BG);
-                doc.rect(CM + NUM_W, y, cw - NUM_W, comH, 'F');
-                doc.setFont('times', 'italic'); doc.setTextColor(80, 80, 80); doc.setFontSize(7.5);
-                doc.text('Comments:', contentX, y + 3);
-                doc.setFont('times', 'normal'); doc.setTextColor(...BLACK); doc.setFontSize(8);
-                doc.text(comLines, contentX + 20, y + 3);
-                y += comH;
-            } else {
-                doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(0.12);
-                doc.line(CM + NUM_W, y + 0.5, CM + cw, y + 0.5);
-                y += 1.5;
-                doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-                const lbl = `${f.label}: `;
-                const lw = doc.getTextWidth(lbl);
-                doc.text(lbl, contentX, y + 3.5);
-                if (f.value && f.value.trim()) {
-                    doc.setFont('times', 'normal');
-                    const vLines = doc.splitTextToSize(f.value, contentW - lw - 1);
-                    doc.text(vLines, contentX + lw, y + 3.5);
-                    y += doc.getTextDimensions(vLines).h + 2.5;
-                } else {
-                    y += 5;
-                }
-            }
-        }
-    }
-    y += BOX_PAD;
-    doc.setFillColor(...NUM_BG);
-    doc.rect(CM, boxTop, NUM_W, y - boxTop, 'F');
-    doc.setFontSize(9); doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-    doc.text(`${num}.`, numX, boxTop + BOX_PAD + 2);
-    return y;
-}
-
-function drawQBox(doc, top, bottom, cw) {
-    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-    doc.line(CM, top, CM, bottom);
-    doc.line(CM + cw, top, CM + cw, bottom);
-    doc.line(CM, bottom, CM + cw, bottom);
-    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_INNER);
-    doc.line(CM + NUM_W, top, CM + NUM_W, bottom);
-}
-
-async function renderQs(doc, data, qs, startY, cw, maxY, newPageFn, footerFn, subHeaders, showEmpty) {
-    let cy = startY;
-    // Top border of section
-    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-    doc.line(CM, cy, CM + cw, cy);
-    for (let i = 0; i < qs.length; i++) {
-        const q = qs[i];
-        if (subHeaders) {
-            const sh = subHeaders.find(s => s.beforeQ === q.num);
-            if (sh) {
-                if (cy + 14 > maxY) {
-                    // Close left/right borders before page break
-                    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-                    doc.line(CM, startY, CM, cy);
-                    doc.line(CM + NUM_W, startY, CM + NUM_W, cy);
-                    doc.line(CM + cw, startY, CM + cw, cy);
-                    footerFn(doc, data); cy = await newPageFn();
-                    startY = cy;
-                    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-                    doc.line(CM, cy, CM + cw, cy);
-                }
-                cy = drawSubHeader(doc, sh.title, cy, cw);
-                // Teal accent line after sub-header
-                doc.setDrawColor(...TEAL); doc.setLineWidth(0.3);
-                doc.line(CM, cy, CM + cw, cy);
-                cy += 1;
-            }
-        }
-        const estH = measureQ(doc, `${q.num}. ${q.text}`, q.fields, cw, showEmpty);
-        if (cy + estH > maxY) {
-            // Close borders before page break
-            doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-            doc.line(CM, startY, CM, cy);
-            doc.line(CM + NUM_W, startY, CM + NUM_W, cy);
-            doc.line(CM + cw, startY, CM + cw, cy);
-            footerFn(doc, data); cy = await newPageFn();
-            startY = cy;
-            doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-            doc.line(CM, cy, CM + cw, cy);
-        }
-        const boxTop = cy;
-        cy = drawQ(doc, q.num, q.text, q.fields, boxTop, cw, showEmpty);
-        cy += 3; // inter-question spacing (replaces horizontal divider line)
-    }
-    // Outer borders: left, number-column divider, right, bottom
-    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-    doc.line(CM, startY, CM, cy);
-    doc.line(CM + NUM_W, startY, CM + NUM_W, cy);
-    doc.line(CM + cw, startY, CM + cw, cy);
-    doc.line(CM, cy, CM + cw, cy);
-    return cy;
-}
-
-// ─── Text-value question rendering (label: value inline, comments teal italic) ──
-
-function txtFieldValue(f) {
-    if (!f.value) return '';
-    if (f.type === 'checkbox') return f.value.split('||').filter(Boolean).join(', ');
-    return f.value;
-}
-
-function drawChkBox(doc, checked, cx, y) {
+// ─── Drawing primitives ─────────────────────────────────────────────────────
+function checkbox(doc, x, baseY, checked) {
+    const y = baseY - BOX + 0.35;
+    doc.setDrawColor(...BLACK); doc.setLineWidth(0.2);
+    doc.rect(x, y, BOX, BOX, 'S');
     if (checked) {
-        doc.setFillColor(...TEAL); doc.setDrawColor(...TEAL); doc.setLineWidth(0.25);
-        doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'FD');
-        doc.setDrawColor(...WHITE); doc.setLineWidth(0.45);
-        const bx = cx, by = y - CHK + 0.3;
-        doc.line(bx + 0.4, by + 1.7, bx + 1.0, by + 2.2);
-        doc.line(bx + 1.0, by + 2.2, bx + 2.1, by + 0.4);
-    } else {
-        doc.setDrawColor(...BLACK); doc.setLineWidth(0.2);
-        doc.rect(cx, y - CHK + 0.3, CHK, CHK, 'S');
+        doc.setLineWidth(0.25);
+        doc.line(x + 0.45, y + 0.45, x + BOX - 0.45, y + BOX - 0.45);
+        doc.line(x + BOX - 0.45, y + 0.45, x + 0.45, y + BOX - 0.45);
     }
 }
-
-function measureTxtQ(doc, q, cw) {
-    const innerW = cw - NUM_W - BOX_PAD * 2;
-    doc.setFontSize(8);
-    let h = 2; // top inner pad
-    for (const f of q.fields) {
-        const isComment = f.label.toLowerCase().startsWith('comment');
-        if (isComment) {
-            h += 4;
-            if (f.value && f.value.trim()) {
-                doc.setFont('times', 'italic');
-                const comLines = doc.splitTextToSize(f.value, innerW - 2);
-                h += doc.getTextDimensions(comLines).h + 1.5;
-            }
-        } else if (f.type === 'radio' || f.type === 'checkbox' || f.type === 'rating') {
-            doc.setFont('times', 'bold');
-            const lw = doc.getTextWidth(`${f.label}: `);
-            doc.setFont('times', 'normal');
-            const totalOptW = (f.options || []).reduce((a, opt) => a + doc.getTextWidth(opt) + CHK + 3, 0);
-            h += (lw + totalOptW > innerW) ? 9 : 4.5;
-        } else {
-            doc.setFont('times', 'bold');
-            const lw = doc.getTextWidth(`${f.label}: `);
-            const val = f.value || '';
-            if (val.trim()) {
-                doc.setFont('times', 'normal');
-                const vLines = doc.splitTextToSize(val, Math.max(innerW - lw, 20));
-                h += doc.getTextDimensions(vLines).h + 1.5;
-            } else {
-                h += 4;
-            }
-        }
+/** "☐ Opt ☐ Opt" on one line; returns the x after the last option. */
+function drawOpts(doc, x, baseY, options, isChecked, size = 11, gap = 3.2) {
+    font(doc, 'normal', size);
+    let cx = x;
+    for (const o of options) {
+        checkbox(doc, cx, baseY, isChecked(o));
+        doc.text(o, cx + BOX + 1.1, baseY);
+        cx += BOX + 1.1 + doc.getTextWidth(o) + gap;
     }
-    h += 1.5; // bottom pad
-    return h;
+    return cx;
+}
+function optsWidth(doc, options, size = 11, gap = 3.2) {
+    font(doc, 'normal', size);
+    return options.reduce((w, o) => w + BOX + 1.1 + doc.getTextWidth(o) + gap, 0) - gap;
+}
+/** Bold "Label: " then normal value, wrapped to width. Returns lines drawn. */
+function labelValueLines(doc, label, value, w, size = 11) {
+    font(doc, 'bold', size);
+    const lw = label ? doc.getTextWidth(label + ' ') : 0;
+    font(doc, 'normal', size);
+    const v = str(value);
+    if (!v) return [{ label, lw, text: '' }];
+    const first = doc.splitTextToSize(v, Math.max(w - lw, 20));
+    // Continuation lines use the full width, like Word's wrapping.
+    const rest = first.length > 1 ? doc.splitTextToSize(first.slice(1).join(' '), w) : [];
+    // Keep explicit line breaks the user typed.
+    if (v.includes('\n')) {
+        const out = [];
+        v.split('\n').forEach((para, i) => {
+            const wrapped = doc.splitTextToSize(para || ' ', i === 0 ? Math.max(w - lw, 20) : w);
+            wrapped.forEach((t, j) => out.push({ label: i === 0 && j === 0 ? label : '', lw: i === 0 && j === 0 ? lw : 0, text: t }));
+        });
+        return out;
+    }
+    return [{ label, lw, text: first[0] }, ...rest.map(t => ({ label: '', lw: 0, text: t }))];
 }
 
-function drawTxtQ(doc, q, topY, cw) {
-    const numX     = CM + BOX_PAD;
-    const contentX = CM + NUM_W + BOX_PAD;
-    const contentW = cw - NUM_W - BOX_PAD * 2;
-    let y = topY + 2;
-    doc.setFontSize(8);
+// ─── Page furniture ─────────────────────────────────────────────────────────
+function makePager(doc, data, assets, EDGE = 0) {
+    const pw = doc.internal.pageSize.getWidth();
+    const ph = doc.internal.pageSize.getHeight();
+    const c = data.cover || {};
+    const footer = () => {
+        doc.setDrawColor(...TEAL); doc.setLineWidth(0.35);
+        doc.line(EDGE, 256.3, pw - EDGE, 256.3);
+        font(doc, 'normal', 7, GREY_TEXT);
+        const parts = [
+            `Surface Lease Audit: ${str(c.legalLocation || data.location)}`,
+            `Project #: ${str(data.projectNumber)}`,
+            `Client: ${str(c.lesseeName || data.proponent)}`,
+            `Creation Date: ${str(data.reportDate)}`,
+        ];
+        doc.text(parts.join('        '), pw / 2, 265.5, { align: 'center' });
+        doc.setFillColor(...TEAL);
+        doc.rect(EDGE, ph - EDGE - 4.4, pw - 2 * EDGE, 4.4, 'F');
+    };
+    const header = () => { if (assets.logo) doc.addImage(assets.logo, 'JPEG', L - 0.4, 8.6, 45, 45 * 181 / 700); };
+    const newPage = () => { doc.addPage(); header(); footer(); return TOP; };
+    return { pw, ph, header, footer, newPage };
+}
 
-    for (let i = 0; i < q.fields.length; i++) {
-        const f = q.fields[i];
-        const isComment = f.label.toLowerCase().startsWith('comment');
-        if (i > 0) {
-            doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(0.12);
-            doc.line(CM + NUM_W, y, CM + cw, y);
-        }
-        if (isComment) {
-            doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-            doc.text('Comments:', contentX, y + 3.5);
-            y += 4;
-            if (f.value && f.value.trim()) {
-                doc.setFont('times', 'italic'); doc.setTextColor(...TEAL);
-                const comLines = doc.splitTextToSize(f.value, contentW - 2);
-                doc.text(comLines, contentX, y + 3.5);
-                doc.setTextColor(...BLACK);
-                y += doc.getTextDimensions(comLines).h + 1.5;
-            }
-        } else if (f.type === 'radio' || f.type === 'checkbox' || f.type === 'rating') {
-            const lbl = `${f.label}: `;
-            doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-            const lw = doc.getTextWidth(lbl);
-            doc.setFont('times', 'normal');
-            const opts = f.options || [];
-            const sel = f.type === 'checkbox' ? (f.value ? f.value.split('||') : []) : null;
-            const totalOptW = opts.reduce((a, opt) => a + doc.getTextWidth(opt) + CHK + 3, 0);
-            let cx;
-            if (lw + totalOptW > contentW) {
-                doc.setFont('times', 'bold'); doc.text(lbl, contentX, y + 3.5);
-                y += 4;
-                cx = contentX;
+// ─── Question tables (Sections A–E) ─────────────────────────────────────────
+// A question is a list of rows inside one bordered box with the number column
+// on the left. Row kinds:
+//   pair     — label cell | value cell (Section A form rows)
+//   lines    — "Label: value" lines stacked in one wide cell (Sections B–E)
+//   comments — "Comments:" + optional form hint + text (splits across pages)
+const SIZE = 11;
+const LH = lineH(SIZE);
+
+function rowLines(doc, row, labelW) {
+    const innerW = W - NUM_W - PAD * 2;
+    if (row.kind === 'pair') {
+        const lw = row.labelW || labelW;
+        font(doc, 'bold', SIZE);
+        const lab = doc.splitTextToSize(row.label, lw - PAD * 2);
+        const valW = W - NUM_W - lw - PAD * 2;
+        const vals = [];
+        for (const item of row.value) {
+            if (item.opts) {
+                // wrap option groups that don't fit
+                let line = [];
+                for (const o of item.opts) {
+                    const trial = [...line, o];
+                    if (line.length && optsWidth(doc, trial) > valW - (item.after ? 0 : 0)) { vals.push({ opts: line, checked: item.checked }); line = [o]; }
+                    else line = trial;
+                }
+                if (line.length) vals.push({ opts: line, checked: item.checked, after: item.after });
             } else {
-                doc.setFont('times', 'bold'); doc.text(lbl, contentX, y + 3.5);
-                cx = contentX + lw;
-            }
-            doc.setFont('times', 'normal');
-            for (const opt of opts) {
-                const checked = sel ? sel.includes(opt) : opt === f.value;
-                drawChkBox(doc, checked, cx, y + 3.5);
-                doc.setTextColor(...BLACK);
-                doc.text(opt, cx + CHK + 1.0, y + 3.5);
-                cx += doc.getTextWidth(opt) + CHK + 3;
-            }
-            y += 4.5;
-        } else {
-            const lbl = `${f.label}: `;
-            doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-            doc.text(lbl, contentX, y + 3.5);
-            const lw = doc.getTextWidth(lbl);
-            const val = f.value || '';
-            if (val.trim()) {
-                doc.setFont('times', 'normal');
-                const vLines = doc.splitTextToSize(val, Math.max(contentW - lw, 20));
-                doc.text(vLines, contentX + lw, y + 3.5);
-                y += doc.getTextDimensions(vLines).h + 1.5;
-            } else {
-                y += 4;
+                font(doc, item.italic ? 'italic' : 'normal', SIZE);
+                for (const t of doc.splitTextToSize(str(item.text) || ' ', valW)) vals.push({ text: t, italic: item.italic });
             }
         }
+        const n = Math.max(lab.length, vals.length, 1);
+        return { atomic: true, h: n * LH + 1.6, lab, vals, lw };
     }
-    y += 1.5;
+    if (row.kind === 'lines') {
+        const out = [];
+        for (const it of row.items) out.push(...labelValueLines(doc, it.label, ans(it.value), innerW));
+        return { atomic: false, lines: out };
+    }
+    // comments
+    const out = [{ label: row.label || 'Comments:', lw: 0, text: '' }];
+    font(doc, 'normal', SIZE);
+    if (row.hint) for (const t of doc.splitTextToSize(row.hint, innerW)) out.push({ text: t });
+    const text = str(row.text);
+    if (text) out.push(...labelValueLines(doc, '', text, innerW).map(l => ({ text: l.text })));
+    else if (!row.hint) out.push({ text: '' }); // an empty comments box still has room to write
+    return { atomic: false, lines: out };
+}
 
-    // Number column: light teal fill + bold number
-    doc.setFillColor(...NUM_BG);
-    doc.rect(CM, topY, NUM_W, y - topY, 'F');
-    doc.setFontSize(9); doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-    doc.text(`${q.num}.`, numX, topY + 5.5);
+// Pagination rules (same for every page, so page bottoms line up):
+//  * questions fill the page and continue on the next one, splitting between
+//    rows or between lines of text, never inside a form row;
+//  * a question never starts with fewer than MIN_LINES lines at the bottom of
+//    a page, and never leaves a single line alone at the top of the next one;
+//  * very short questions (one or two lines) are kept whole;
+//  * a heading is only placed when the start of what follows fits under it.
+const MIN_LINES = 2;
 
-    // Outer teal border + column divider
-    doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-    doc.rect(CM, topY, cw, y - topY, 'S');
-    doc.line(CM + NUM_W, topY, CM + NUM_W, y);
+/** Height of the smallest piece a question may start with at a page bottom. */
+function firstChunkH(doc, q, labelW = 74) {
+    const rows = q.rows.map(r => ({ r, m: rowLines(doc, r, labelW) }));
+    const rowH = ({ r, m }) => (m.atomic ? m.h : m.lines.length * LH + (r.kind === 'comments' ? 3 : 1.6));
+    const total = rows.reduce((s, x) => s + rowH(x), 0);
+    const f = rows[0];
+    const first = f.m.atomic ? f.m.h : Math.min(f.m.lines.length, MIN_LINES) * LH + 1.6;
+    return total <= 3 * LH + 6 ? total : Math.max(first, Math.min(total, MIN_LINES * LH + 1.6));
+}
 
+/**
+ * Draw one question as a bordered box, breaking between rows/lines when it
+ * reaches the bottom of the page and continuing the box on the next page.
+ * `opts.heads` draws pending headings once the question's start is placed.
+ */
+function drawQuestion(doc, pager, q, y, opts = {}) {
+    const labelW = opts.labelW || 74;
+    const rows = q.rows.map(r => ({ r, m: rowLines(doc, r, labelW) }));
+    const headsH = (yy) => (opts.heads ? opts.heads.height(yy) : 0);
+    if (y + headsH(y) + firstChunkH(doc, q, labelW) > MAX_Y) y = pager.newPage();
+    let limit = MAX_Y;
+    if (y > TOP) {
+        // Dry runs: if splitting here would leave only an empty comments box or
+        // a single line on the next page, break a line or two earlier instead
+        // (keeping at least two lines on this page); failing that, start the
+        // question on the next page.
+        const ok = (st) => st.breaks === 0 || (!st.tailEmpty && st.tailLines >= MIN_LINES && st.firstLines >= MIN_LINES);
+        let found = false;
+        for (let cut = 0; cut <= 6 && !found; cut++) {
+            const sim = {};
+            layoutQuestion(dryDoc(doc), { newPage: () => TOP }, q, rows, y + headsH(y), sim, MAX_Y - cut * LH);
+            if (ok(sim)) { limit = MAX_Y - cut * LH; found = true; }
+        }
+        if (!found) y = pager.newPage();
+    }
+    if (opts.heads) y = opts.heads.draw(y);
+    return layoutQuestion(doc, pager, q, rows, y, {}, limit);
+}
+
+/** A stand-in for `doc` that measures text but draws nothing. */
+const NO_DRAW = new Set(['text', 'line', 'rect', 'addImage']);
+function dryDoc(doc) {
+    return new Proxy(doc, {
+        get(t, k) {
+            if (NO_DRAW.has(k)) return () => undefined;
+            const v = t[k];
+            return typeof v === 'function' ? v.bind(t) : v;
+        },
+    });
+}
+
+/** Lays out (and draws) a question from `y`; fills `stats` about page breaks. */
+function layoutQuestion(doc, pager, q, rows, y, stats, firstLimit = MAX_Y) {
+    let MAX_Y_ = firstLimit; // bottom limit on the first page; full page after a break
+    stats.total = rows.reduce((h, { r, m }) => h + (m.atomic ? m.h : m.lines.length * LH + (r.kind === 'comments' ? 3 : 1.6)), 0);
+    stats.breaks = 0; stats.tailLines = 0; stats.tailEmpty = true;
+    stats.firstLines = 0;
+    const pageBreak = () => {
+        if (stats.breaks === 0) stats.firstLines = stats.tailLines;
+        stats.breaks += 1; stats.tailLines = 0; stats.tailEmpty = true; MAX_Y_ = MAX_Y;
+        return pager.newPage();
+    };
+    // Lines still to draw in this question, to avoid leaving one alone on a new page.
+    let remaining = rows.reduce((s, { m }) => s + (m.atomic ? 1 : m.lines.length), 0);
+
+    let top = y, firstBox = true;
+    const close = (bottom) => {
+        doc.setDrawColor(...BLACK); doc.setLineWidth(0.25);
+        doc.rect(L, top, W, bottom - top, 'S');
+        doc.line(L + NUM_W, top, L + NUM_W, bottom);
+        if (firstBox) { font(doc, 'bold', 12, TEAL); doc.text(`${q.num}.`, L + 1.2, top + LH * 0.85); }
+        firstBox = false;
+    };
+    const cx = L + NUM_W + PAD;
+    rows.forEach(({ r, m }, i) => {
+        if (i > 0 && y > top) { doc.setDrawColor(...BLACK); doc.setLineWidth(0.2); doc.line(L + NUM_W, y, R, y); }
+        if (m.atomic) {
+            if (y + m.h > MAX_Y_) { close(y); y = pageBreak(); top = y; }
+            remaining -= 1; stats.tailLines += 1; stats.tailEmpty = false;
+            const base = y + 0.8 + LH * 0.78;
+            font(doc, 'bold', SIZE);
+            m.lab.forEach((t, k) => doc.text(t, cx, base + k * LH));
+            const vx = L + NUM_W + m.lw + PAD;
+            m.vals.forEach((v, k) => {
+                if (v.opts) {
+                    const end = drawOpts(doc, vx, base + k * LH, v.opts, v.checked);
+                    if (v.after) { font(doc, 'normal', SIZE); doc.text(v.after, end - 2, base + k * LH); }
+                } else { font(doc, v.italic ? 'italic' : 'normal', SIZE); doc.text(v.text, vx, base + k * LH); }
+            });
+            doc.setDrawColor(...BLACK); doc.setLineWidth(0.2);
+            doc.line(L + NUM_W + m.lw, y, L + NUM_W + m.lw, y + m.h);
+            y += m.h;
+        } else {
+            y += 0.8;
+            m.lines.forEach((ln, k) => {
+                // A row starts with at least two of its lines, and a label line
+                // ("Comments:") always stays with the line after it.
+                let need = LH;
+                if (k === 0) need = Math.min(m.lines.length, MIN_LINES) * LH;
+                if (ln.label && !ln.text && k + 1 < m.lines.length) need = Math.max(need, 2 * LH);
+                // Also break one line early so the last line of the question
+                // doesn't sit alone on the next page.
+                const widow = remaining === 2 && y + 2 * LH + 0.8 > MAX_Y_ && y > top + 3 * LH;
+                if ((y + need > MAX_Y_ && y > top + 1) || widow) { close(y + 0.8); y = pageBreak(); top = y; y += 0.8; }
+                remaining -= 1; stats.tailLines += 1;
+                if (ln.text || (ln.label && r.kind !== 'comments')) stats.tailEmpty = false;
+                const base = y + LH * 0.78;
+                if (ln.label) { font(doc, 'bold', SIZE); doc.text(ln.label, cx, base); }
+                if (ln.text) { font(doc, 'normal', SIZE); doc.text(ln.text, cx + (ln.lw || 0), base); }
+                y += LH;
+            });
+            y += r.kind === 'comments' ? 2.2 : 0.8;
+        }
+    });
+    close(y);
     return y;
 }
 
-async function renderTxtQs(doc, data, qs, startY, cw, maxY, newPageFn, footerFn, subHeaders) {
-    let cy = startY;
-    for (let i = 0; i < qs.length; i++) {
-        const q = qs[i];
-        // Sub-header check
-        if (subHeaders) {
-            const sh = subHeaders.find(s => s.beforeQ === q.num);
-            if (sh) {
-                if (cy + 14 > maxY) { footerFn(doc, data); cy = await newPageFn(); }
-                cy = drawSubHeader(doc, sh.title, cy, cw);
-            }
-        }
-        const estH = measureTxtQ(doc, q, cw);
-        if (cy + estH > maxY) { footerFn(doc, data); cy = await newPageFn(); }
-        cy = drawTxtQ(doc, q, cy, cw);
-        cy += 0.8;
-    }
-    return cy;
-}
+// Row builders
+const yn = (label, value, options = ['Yes', 'No']) => ({
+    kind: 'pair', label, value: [{ opts: options, checked: o => str(value).toLowerCase() === o.toLowerCase() || (o === 'N/A' && /^n\/?a$/i.test(str(value))) }],
+});
+const pairText = (label, text, hint) => ({ kind: 'pair', label, value: [str(text) ? { text } : { text: hint || '' }] });
+const vlist = (label, options, isChecked, other) => ({
+    kind: 'pair', label,
+    value: options.map(o => ({ opts: [o], checked: isChecked, after: other && o === other.option && str(other.text) ? `  ${other.text}` : undefined })),
+});
+const lines = (...items) => ({ kind: 'lines', items: items.map(([label, value]) => ({ label: label + ':', value })) });
+const comments = (text, hint) => ({ kind: 'comments', text, hint });
 
-// ─── Main Generator ───────────────────────────────────────────────────────────
-
-async function generateIogcPdf(data, assetsDir) {
+// ─── Main ───────────────────────────────────────────────────────────────────
+/**
+ * @param {object} [options]
+ * @param {boolean} [options.printFriendly] keep the cover photo, teal bars and
+ *   footer rules 5 mm inside the page edges, for printers that can't print to
+ *   the edge (the standard PDF runs them to the edge like the Word reports).
+ */
+async function generateIogcPdf(data, assetsDir, options = {}) {
+    const EDGE = options.printFriendly ? 5 : 0;
+    const LIFT = options.printFriendly ? 4 : 0; // cover footer moves up to clear the inset bar
     const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'letter' });
-    const { pw, ph, cw, maxY } = getPageDims(doc);
+    loadFonts(doc);
+    const assets = {
+        logo: loadImage(assetsDir, 'iogc-report-logo.jpg') || loadImage(assetsDir, 'xterra-logo.jpg'),
+        thunderchild: loadImage(assetsDir, 'iogc-report-thunderchild.jpg') || loadImage(assetsDir, 'thunderchild-logo.jpg'),
+        bison: loadImage(assetsDir, 'iogc-report-bison.jpg') || loadImage(assetsDir, 'bison1.jpg'),
+    };
     const c = data.cover || {};
+    const A = data.sectionA || {}, B = data.sectionB || {}, C = data.sectionC || {}, D = data.sectionD || {}, E = data.sectionE || {};
+    const firstYear = c.auditType === '1st Year';
+    const pager = makePager(doc, data, assets, EDGE);
+    const { pw, ph } = pager;
 
-    const logoBase64         = loadImage(assetsDir, 'xterra-logo.jpg')         || loadImage(assetsDir, 'xterra-logo.png');
-    const thunderchildBase64 = loadImage(assetsDir, 'thunderchild-logo.jpg');
-
-    const newPage = async () => {
-        doc.addPage();
-        drawPageHeader(doc, logoBase64);
-        return CM + 8;
-    };
-    const contPage = newPage;
-
-    const ensureSpace = async (needed, curY) => {
-        if (curY + needed > maxY) { drawFooter(doc, data); return await newPage(); }
-        return curY;
-    };
-
-// ══════════════════════════════════════════════════════════════
-// PAGE 1 — TITLE PAGE
-// ══════════════════════════════════════════════════════════════
-
-// ── Bottom teal bar + footer geometry ──
-// Bar drawn from ph-BORDER all the way to ph — visually at the page edge,
-// and thick enough that the printer's ~5mm non-printable margin still shows solid teal.
-const tealBarH = BORDER;            // full border height (~12.7mm)
-const tealBarY = ph - tealBarH;    // top of teal bar = ph - BORDER
-
-const footerGap = 2;
-const footerBottom = tealBarY - footerGap;  // footer content sits above the bar
-
-const footerH = 20;
-const footerTopY = footerBottom - footerH;
-const footerMidY = footerTopY + footerH / 2;
-
-// ── Bison photo — draw BEFORE text so it stays behind everything ──
-const bisonBase64 = loadImage(assetsDir, 'bison1.jpg')
-    || loadImage(assetsDir, 'landscape.JPG')
-    || loadImage(assetsDir, 'landscape.jpg');
-
-if (bisonBase64) {
-    try {
-        // slightly oversized so it feels scaled from the corner
-        const imgW = pw + 8;
-        const imgH = pw * 0.54;
-
-        // small white gap above the footer block
-        const gapAboveFooter = 2;
-
-        const imgBottom = footerTopY - gapAboveFooter;
-        const imgTop = imgBottom - imgH;
-
-        // shift slightly left so enlargement stays visually centered
-        doc.addImage(bisonBase64, 'JPEG', -4, imgTop, imgW, imgH);
-    } catch {}
-}
-
-// ── Logo — top-left, same size as page headers ──
-if (logoBase64) {
-    doc.addImage(logoBase64, 'JPEG', BORDER, BORDER, 30, 8);
-}
-
-let y = BORDER + 14;
-
-// ── Titles ──
-doc.setFontSize(16);
-doc.setFont('times', 'bold');
-doc.setTextColor(...BLACK);
-doc.text('Indian Oil and Gas Canada (IOGC)', pw / 2, y, { align: 'center' });
-y += 9;
-
-doc.text('Surface Lease Environmental Audit', pw / 2, y, { align: 'center' });
-y += 12;
-
-// ── Compliance callout ──
-const q46Status = data.sectionE?.q46OverallCompliance || c.complianceStatus || '';
-const inComp = q46Status.toLowerCase().startsWith('in compliance');
-const compCallout = inComp ? 'Is in compliance' : 'Is not in compliance';
-
-doc.setFontSize(12);
-doc.setFont('times', 'bold');
-doc.setTextColor(...TEAL);
-doc.text(`LESSEE: ${compCallout}`, pw / 2, y, { align: 'center' });
-y += 8;
-
-doc.setTextColor(...BLACK);
-
-// ── Summary paragraph ──
-if (data.sectionE?.q46Comments) {
-    doc.setFontSize(9);
-    doc.setFont('times', 'normal');
-    const sl = doc.splitTextToSize(data.sectionE.q46Comments, cw - 20);
-    doc.text(sl, pw / 2, y, { align: 'center' });
-    y += doc.getTextDimensions(sl).h + 6;
-} else {
-    y += 5;
-}
-
-// ── Teal rule ──
-doc.setDrawColor(...TEAL);
-doc.setLineWidth(0.4);
-doc.line(pw / 2 - 40, y, pw / 2 + 40, y);
-y += 8;
-
-// ── Info fields — centred ──
-const titleFields = [
-    ['IOGC File #', c.iogcFileNumber],
-    ['X-Terra File #', data.projectNumber],
-    ['Reserve Name and Number', c.reserveNameNumber],
-    ['Lessee Name', c.lesseeName],
-    ['Surface Location', c.legalLocation || data.location],
-    ['Spud Date', c.wellSpudDate],
-    ['Audit Date', c.auditDate],
-    ['Follow Up Date', data.followUpDate],
-    ['Report Date', data.reportDate],
-    ['Report Written By', data.reportWrittenBy],
-    ['File Review and Report Professional Sign Off', data.professionalSignOff],
-];
-
-doc.setFontSize(9);
-for (const [lbl, val] of titleFields) {
-    if (!val) continue;
-
-    doc.setFont('times', 'bold');
-    const lblW = doc.getTextWidth(`${lbl}: `);
-    doc.setFont('times', 'normal');
-    const valW = doc.getTextWidth(String(val));
-    const startX = (pw - lblW - valW) / 2;
-
-    doc.setFont('times', 'bold');
-    doc.text(`${lbl}: `, startX, y);
-
-    doc.setFont('times', 'normal');
-    doc.text(String(val), startX + lblW, y);
-
-    y += 5.5;
-}
-
-// ── Footer: Thunderchild logo ──
-if (thunderchildBase64) {
-    const thunderchildLogoH = 18;
-    const thunderchildLogoW = thunderchildLogoH * 1.91;
-
-    doc.addImage(
-        thunderchildBase64,
-        'JPEG',
-        (pw - thunderchildLogoW) / 2,
-        footerMidY - thunderchildLogoH / 2 - 2,
-        thunderchildLogoW,
-        thunderchildLogoH
-    );
-}
-
-// ── Footer: company info aligned consistently to left and right ──
-const lineH = 3;
-const textBlockH = lineH * 3;
-const textY = footerMidY - (textBlockH / 2) + 1.5;
-
-doc.setFontSize(7);
-doc.setFont('times', 'normal');
-doc.setTextColor(80, 80, 80);
-
-// left block
-doc.text('100 – 303 Wheeler Place', CM, textY, { align: 'left' });
-doc.text('Saskatoon, SK  S7P 0A4', CM, textY + lineH, { align: 'left' });
-doc.text('Tel (306) 373-1110', CM, textY + lineH * 2, { align: 'left' });
-
-// right block — left-aligned from fixed x (same visual region, text reads left-to-right)
-const rightX = pw - CM - 40;
-doc.text('6208-48 Street', rightX, textY);
-doc.text('Lloydminster, AB  T9V 2G1', rightX, textY + lineH);
-doc.text('Tel (780) 875-1442', rightX, textY + lineH * 2);
-
-doc.setTextColor(...BLACK);
-
-// ── Thick teal bar — absolute bottom ──
-doc.setFillColor(...TEAL);
-doc.rect(0, tealBarY, pw, tealBarH, 'F');
-    // ══════════════════════════════════════════════════════════════
-    // PAGE 2 — TABLE OF CONTENTS
-    // ══════════════════════════════════════════════════════════════
-    y = await newPage(); y += 2;
-    doc.setFontSize(11); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-    const auditYear = c.auditDate ? new Date(c.auditDate).getFullYear() : new Date().getFullYear();
-    doc.text(`${auditYear} AUDIT PACKAGE — TABLE OF CONTENTS`, CM, y);
-    doc.setTextColor(...BLACK); y += 3;
-    doc.setDrawColor(...TEAL); doc.setLineWidth(0.5);
-    doc.line(CM, y, CM + cw, y); y += 7;
-
-    const sANote = c.auditType === '1st Year' ? '' : `  \u2013  Not applicable`;
-    const drawTocRow = (num, title, indent, bold, size) => {
-        const tx = CM + indent;
-        doc.setFontSize(size); doc.setFont('times', bold ? 'bold' : 'normal'); doc.setTextColor(...BLACK);
-        if (num) { doc.text(num, tx, y); doc.text(title, tx + 8, y); }
-        else { doc.text(title, tx, y); }
-        y += size * 0.45 + 1.5;
-    };
-    drawTocRow('1.', 'IOGC SURFACE LEASE ENVIRONMENTAL AUDIT COVER SHEET', 0, true, 10); y += 3;
-    drawTocRow('2.', 'IOGC SURFACE LEASE ENVIRONMENTAL AUDIT', 0, true, 10); y += 1;
-    const tocSections = [
-        { letter: 'A', title: `FIRST YEAR (ONLY) ENVIRONMENTAL AUDIT REQUIREMENTS${sANote}` },
-        { letter: 'B', title: 'VEGETATION MONITORING AND MANAGEMENT' },
-        { letter: 'C', title: 'GENERAL HOUSE KEEPING', subs: ['General', 'Topography/Surface Drainage', 'Water Features/Waterbodies'] },
-        { letter: 'D', title: 'ENVIRONMENTAL PROTECTION AND SAFETY', subs: ['Lease Access and Security', 'Chemical Storage and Containment', 'Spill Prevention, Response and Reporting', 'Emergency Response Plan (ERP) and Safety'] },
-        { letter: 'E', title: 'OVERALL/SUMMARY ENVIRONMENTAL AUDIT' },
-        { letter: 'F', title: 'ENVIRONMENTAL AUDIT ATTACHMENTS', subs: ['Copy of the IOGC Environmental Protection Terms Letter', 'Site Sketch and Survey', 'Site Photos', 'Follow Up Compliance Reporting \u2013 Photo Log'] },
+    // ── Title page ──────────────────────────────────────────────────────────
+    const finalOk = inComp(E.q46OverallCompliance || c.complianceStatus);
+    const titleRows = [
+        ['IOGC File #:', c.iogcFileNumber], ['X-Terra File #:', data.projectNumber],
+        ['Reserve Name and Number:', c.reserveNameNumber], ['Lessee Name:', c.lesseeName],
+        ['Surface Location:', c.legalLocation || data.location], ['Spud Date:', c.wellSpudDate],
+        ['Audit Date:', c.auditDate], ['Follow Up Date:', data.followUpDate], ['Report Date:', data.reportDate],
+        ['Report Written By:', data.reportWrittenBy], ['File Review and Report Professional Sign Off:', data.professionalSignOff],
     ];
-    for (const sec of tocSections) {
-        drawTocRow('', `${sec.letter} \u2013 ${sec.title}`, 12, false, 9);
-        if (sec.subs) sec.subs.forEach(s => drawTocRow('', `- ${s}`, 24, false, 8.5));
-        y += 1.5;
-    }
-    y += 3;
-    drawTocRow('3.', 'LIMITATIONS AND QUALIFICATIONS', 0, true, 10);
-    drawFooter(doc, data);
-
-    // ══════════════════════════════════════════════════════════════
-    // PAGE 3 — COVER SHEET
-    // ══════════════════════════════════════════════════════════════
-    y = await newPage();
-    doc.setFontSize(10.5); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-    doc.text('1.  INDIAN OIL AND GAS CANADA (IOGC) SURFACE LEASE ENVIRONMENTAL AUDIT COVER SHEET', CM, y, { maxWidth: cw });
-    doc.setTextColor(...BLACK); y += 8;
-
-    // ── Site Information ──
-    {
-        const ROW = 5.5; const NROWS = 5; const boxH = NROWS * ROW + 0.5;
-        const bx = CM;
-        const { ey } = drawCoverBox(doc, 'Site Information', bx, y, cw, boxH);
-        const rowY = r => y + ROW_HDR + r * ROW + ROW * 0.72;
-        const c3 = cw / 3;
-        // helper: bold label + normal value inline
-        const drawLVCell = (label, value, x, maxW, row) => {
-            const ty = rowY(row);
-            const lbl = `${label}: `;
-            doc.setFontSize(8.5); doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-            doc.text(lbl, x + BOX_PAD, ty);
-            const lw = doc.getTextWidth(lbl);
-            doc.setFont('times', 'normal');
-            doc.text(doc.splitTextToSize(value || '', maxW - BOX_PAD * 2 - lw - 1)[0] || '', x + BOX_PAD + lw, ty);
-        };
-        drawLVCell('IOGC File #', c.iogcFileNumber, bx, c3, 0);
-        drawLVCell('Legal Location', c.legalLocation, bx + c3, c3, 0);
-        drawLVCell('Province', c.province, bx + c3 * 2, c3, 0);
-        doc.setDrawColor(...TEAL); doc.setLineWidth(LW_INNER);
-        doc.line(bx + c3, y + ROW_HDR, bx + c3, y + ROW_HDR + ROW);
-        doc.line(bx + c3 * 2, y + ROW_HDR, bx + c3 * 2, y + ROW_HDR + ROW);
-        drawLVCell('Reserve Name and Number', c.reserveNameNumber, bx, cw, 1);
-        drawLVCell('Lessee Name', c.lesseeName, bx, cw, 2);
-        drawLVCell('Well Spud Date', c.wellSpudDate, bx, cw, 3);
-        drawLVCell('X-Terra File #', data.projectNumber, bx, cw / 2, 4);
-        // No horizontal row dividers — whitespace replaces them
-        y = ey + 1;
-    }
-
-    // ── Site Status ──
-    {
-        const { iy, ey } = drawCoverBox(doc, 'Site Status', CM, y, cw, 7);
-        drawRadio(doc, c.siteStatus, ['Active', 'Suspended', 'Abandoned', 'Active Reclamation', 'Not Built'], CM + BOX_PAD + 1, iy + 1);
-        y = ey + 1;
-    }
-
-    // ── Type of Site + Commodity Flags ──
-    {
-        const { iy, ey } = drawCoverBox(doc, 'Type of Site / Commodity Flags', CM, y, cw, 20);
-        let fy = iy;
-        drawCheckbox(doc, c.siteTypes || [], ['Well Site', 'Access Road', 'Battery', 'Compressor', 'Produced Water Disposal'], CM + BOX_PAD + 1, fy); fy += 5;
-        drawCheckbox(doc, c.siteTypes || [], ['Pipeline Riser', 'Other'], CM + BOX_PAD + 1, fy); fy += 5;
-        doc.setFont('times', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...BLACK);
-        doc.text('Commodity / Facility Flags:', CM + BOX_PAD + 1, fy); fy += 4;
-        doc.setFont('times', 'normal');
-        drawCheckbox(doc, c.gasFlags || [], ['Gas', 'Sour Gas', 'Oil', 'Sour Oil', 'Remote Sump', 'Tanks', 'UST'], CM + BOX_PAD + 1, fy);
-        y = ey + 1;
-    }
-
-    // ── Date + Audit Type ──
-    {
-        const { iy, ey } = drawCoverBox(doc, 'Date of Environmental Audit Site Inspection', CM, y, cw, 10);
-        let fy = iy;
-        doc.setFont('times', 'normal'); doc.setFontSize(9);
-        doc.text(c.auditDate || '', CM + BOX_PAD + 1, fy); fy += 4;
-        doc.setFont('times', 'bold'); doc.setFontSize(8);
-        doc.text('Audit Type:', CM + BOX_PAD + 1, fy);
-        drawRadio(doc, c.auditType, ['1st Year', '2nd Year (Pipeline)', '3 Year', '5 Year', '10 Year (Pipeline)'], CM + BOX_PAD + 22, fy);
-        y = ey + 1;
-    }
-
-    // ── Copy sent to FN ──
-    {
-        const { iy, ey } = drawCoverBox(doc, 'Copy of Environmental Audit sent to the First Nation', CM, y, cw, 6);
-        drawRadio(doc, c.copySentToFirstNation, ['Yes', 'No'], CM + BOX_PAD + 1, iy + 1);
-        y = ey + 1;
-    }
-
-    // ── Report Addresses ──
-    {
-        const rows = [
-            ['All lease facilities including access road, associated borrow pits, and/or sumps', c.reportAddressesFacilities],
-            ['Vegetation Monitoring and Management (B)', c.reportAddressesVegetation],
-            ['General Housekeeping (C)', c.reportAddressesHousekeeping],
-            ['Environmental Protection and Safety (D)', c.reportAddressesProtection],
-            ['Overall/Summary Environmental Audit Requirements (E)', c.reportAddressesSummary],
-            ['Review of compliance with IOGC Environmental Protection Terms Letter', c.reportAddressesTermsReview],
-        ];
-        const rH = 5.0; const cH = rows.length * rH + BOX_PAD;
-        const { iy, ey } = drawCoverBox(doc, 'Report Addresses the Following', CM, y, cw, cH);
-        let fy = iy;
-        for (let i = 0; i < rows.length; i++) {
-            drawLabelRadioRight(doc, rows[i][0], rows[i][1], ['Included', 'Not Included'], CM + BOX_PAD + 1, fy + 3, cw - BOX_PAD * 2 - 2);
-            fy += rH;
-            // No divider lines between rows — whitespace provides separation
+    // Lays out the title text; draws it only when `draw` is true. Returns the
+    // bottom of the text. `cs` is the size of the compliance comment under
+    // "LESSEE:", `size` the size of the details list, `maxCmt` its line cap.
+    const titleText = ({ rowGap, size, cs, maxCmt }, draw) => {
+        const put = (...a) => { if (draw) doc.text(...a); };
+        font(doc, 'normal', 17);
+        put('Indian Oil and Gas Canada (IOGC)', pw / 2, 40, { align: 'center' });
+        put('Surface Lease Environmental Audit', pw / 2, 49.5, { align: 'center' });
+        font(doc, 'normal', 13, TEAL);
+        put(`LESSEE: ${finalOk ? 'Is in compliance' : 'Is not in compliance'}`, pw / 2, 58.5, { align: 'center' });
+        let ty = 66;
+        if (str(E.q46Comments)) {
+            font(doc, 'normal', cs);
+            let sl = doc.splitTextToSize(str(E.q46Comments), 168);
+            if (sl.length > maxCmt) { sl = sl.slice(0, maxCmt); sl[maxCmt - 1] = sl[maxCmt - 1].replace(/\s*\S*$/, '') + ' \u2026'; }
+            sl.forEach((t, i) => put(t, pw / 2, ty + i * lineH(cs), { align: 'center' }));
+            ty += sl.length * lineH(cs);
         }
-        y = ey + 1;
-    }
-
-    // ── Attachments ──
-    {
-        const rows = [
-            ['Copy of IOGC Environmental Protection Terms Letter', c.attachTermsLetter],
-            ['Site sketch and survey (includes all structures)', c.attachSiteSketch],
-            ['Site Photos', c.attachSitePhotos],
-            ['Follow Up Compliance Reporting \u2013 Photo Log', c.attachFollowUp],
-        ];
-        const rH = 5.0; const cH = rows.length * rH + BOX_PAD;
-        const { iy, ey } = drawCoverBox(doc, 'Attachments', CM, y, cw, cH);
-        let fy = iy;
-        for (let i = 0; i < rows.length; i++) {
-            drawLabelRadioRight(doc, rows[i][0], rows[i][1], ['Included', 'Not Included'], CM + BOX_PAD + 1, fy + 3, cw - BOX_PAD * 2 - 2);
-            fy += rH;
-            // No divider lines between rows
+        ty = Math.max(ty + 8, 83.8);
+        for (const [lab, val] of titleRows) {
+            font(doc, 'bold', size); put(lab, L, ty);
+            const lw = doc.getTextWidth(lab + ' ');
+            font(doc, 'normal', size);
+            const vl = doc.splitTextToSize(str(val), Math.max(30, R - L - lw));
+            vl.forEach((t, i) => put(t, L + lw, ty + i * lineH(size)));
+            ty += rowGap + (vl.length - 1) * lineH(size);
         }
-        y = ey + 1;
-    }
+        return ty - rowGap + 1.5; // include descenders of the last line
+    };
 
-    // ── Compliance ──
-    {
-        const coverComp = data.sectionE?.q46OverallCompliance || c.complianceStatus || '';
-        const { iy, ey } = drawCoverBox(doc, 'Compliance', CM, y, cw, 16);
-        let fy = iy;
-        const normComp = coverComp.toLowerCase().startsWith('in compliance') ? 'In compliance' : 'Not in compliance \u2013 explain below';
-        // Pre-compute aligned checkbox start x (matches drawLabelRadioRight at 8pt gap-7)
-        doc.setFontSize(8); doc.setFont('times', 'normal');
-        const sumOptW = ['Included', 'N/A'].reduce((a, o) => a + doc.getTextWidth(o) + CHK + 7, 0);
-        const sumChkX = CM + cw - BOX_PAD - 1 - sumOptW;
-        // Row 1: compliance radios (left) + summary label + aligned checkboxes (right)
-        drawRadio(doc, normComp, ['In compliance', 'Not in compliance \u2013 explain below'], CM + BOX_PAD + 1, fy);
-        {
-            let ox = sumChkX;
-            for (const opt of ['Included', 'N/A']) {
-                drawChkBox(doc, c.nonComplianceSummaryIncluded === opt, ox, fy);
-                doc.setFontSize(8); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-                doc.text(opt, ox + CHK + 1.5, fy);
-                ox += doc.getTextWidth(opt) + CHK + 7;
+    // Bison photo: same image, size and position as the final reports. The
+    // text may run over its white sky but must end above the hills (~168 mm),
+    // so long text is tightened to fit: line spacing first, then the comment
+    // size, then the details size, and finally the comment is shortened.
+    // Photo box: the reference placement, or inset from the edges when printing.
+    const photo = EDGE
+        ? (() => { const w = pw - 2 * EDGE, h = w * 965 / 1868, bottom = 258.9 - LIFT; return { x: EDGE, y: bottom - h, w, h }; })()
+        : { x: -1, y: 146.3, w: 217.9, h: 217.9 * 965 / 1868 }; // reference: x -0.7, 216.6 x 111.6 at 147.4; bleeds past both edges
+    const HILLS = photo.y + photo.h * 0.18 - 0.5;
+    let layout = null;
+    search:
+    for (const maxCmt of [8, 6, 4, 3, 2]) {
+        for (const [size, cs] of [[12, 12], [12, 11], [12, 10], [11, 10], [11, 9], [10, 9]]) {
+            for (let rowGap = 8.4; rowGap >= 6.0; rowGap -= 0.3) {
+                const t = { rowGap, size, cs, maxCmt };
+                if (titleText(t, false) <= HILLS) { layout = t; break search; }
             }
-            doc.setFontSize(7.5); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-            doc.text('\u2013 Summary of non-compliance issues included or N/A', sumChkX - 2, fy, { align: 'right' });
         }
-        fy += 5;
-        drawLabelRadioRight(doc, 'Recommendation(s) on how to bring site into compliance', c.recommendationsIncluded, ['Included', 'N/A'], CM + BOX_PAD + 1, fy + 1, cw - BOX_PAD * 2 - 2); fy += 5;
-        drawLabelRadioRight(doc, 'Description and documentation of how site has been brought into compliance', c.complianceDescriptionIncluded, ['Included', 'N/A'], CM + BOX_PAD + 1, fy + 1, cw - BOX_PAD * 2 - 2);
-        y = ey + 1;
     }
+    if (!layout) layout = { rowGap: 6.0, size: 10, cs: 9, maxCmt: 1 };
+    if (assets.bison) doc.addImage(assets.bison, 'JPEG', photo.x, photo.y, photo.w, photo.h);
+    pager.header();
+    titleText(layout, true);
+    let y;
+    // Footer strip: addresses + Thunderchild logo + teal bar
+    font(doc, 'normal', 6.5, GREY_TEXT);
+    ['100 \u2013 303 WHEELER PLACE, SASKATOON, SK, S7P 0A4', 'TEL (306) 373 1110', 'FAX (780) 871-0925']
+        .forEach((t, i) => doc.text(t, 15.5, 264.5 - LIFT + i * 3));
+    ['6208-48 STREET LLOYDMINSTER, AB T9V 2G1', 'TEL (780) 875 1442', 'FAX (780) 871 0925']
+        .forEach((t, i) => doc.text(t, 147, 264.5 - LIFT + i * 3));
+    if (assets.thunderchild) doc.addImage(assets.thunderchild, 'JPEG', 86.5, 261.2 - LIFT, 42.9, 42.9 * 138 / 507);
+    doc.setFillColor(...TEAL); doc.rect(EDGE, ph - EDGE - 4.4, pw - 2 * EDGE, 4.4, 'F');
 
-    // ── Professional Declaration — stays on same page as cover sheet ──
-    {
-        const { iy, ey } = drawCoverBox(doc, 'Professional Declaration', CM, y, cw, 18);
-        let fy = iy;
-        doc.setFontSize(7.5); doc.setFont('times', 'italic'); doc.setTextColor(60, 60, 60);
-        doc.text(doc.splitTextToSize('I declare that the information in this environmental audit report is accurate and complete to the best of my knowledge.', cw - BOX_PAD * 2 - 2), CM + BOX_PAD + 1, fy + 3);
-        doc.setTextColor(...BLACK); fy += 8;
-        const sx = CM + BOX_PAD + 1; const sw = (cw - BOX_PAD * 2 - 4) / 3; const gap = 4;
-        const cols = [{ label: 'Signature', value: '' }, { label: 'Name and Professional Designation', value: c.declarationName || '' }, { label: 'Date', value: c.declarationDate || '' }];
-        for (let i = 0; i < cols.length; i++) {
-            const colX = sx + i * (sw + gap / 2);
-            doc.setFontSize(8); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-            if (cols[i].value) doc.text(cols[i].value, colX, fy);
-            doc.setDrawColor(80, 80, 80); doc.setLineWidth(0.3);
-            doc.line(colX, fy + 2.5, colX + sw - gap / 2, fy + 2.5);
-            doc.setFontSize(6.5); doc.setFont('times', 'italic'); doc.setTextColor(100, 100, 100);
-            doc.text(cols[i].label, colX + (sw - gap / 2) / 2, fy + 5.5, { align: 'center' });
-        }
-        doc.setTextColor(...BLACK);
-        y = ey;
-    }
-    drawFooter(doc, data);
-
-    // ── Section page header ────────────────────────────────────────
-    // showSiteInfo=true only on the very first section page (A or B)
-    const startSectionPage = async (showSiteInfo = false) => {
-        // Only start a new page when showing the site info header, or when < 50mm remains
-        if (!showSiteInfo && y + 50 <= maxY) {
-            return y + 8; // continue on same page with a section gap
-        }
-        drawFooter(doc, data);
-        let sy = await newPage();
-        if (!showSiteInfo) return sy;
-        doc.setFontSize(10.5); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-        doc.text('2.  INDIAN OIL AND GAS CANADA (IOGC) SURFACE LEASE ENVIRONMENTAL AUDIT', CM, sy, { maxWidth: cw });
-        doc.setTextColor(...BLACK); sy += 7;
-        // Site info box — sized to cover only the data rows (notes rendered outside/below)
-        const siBoxH = 11; // tight fit: header(5.5) + gap(3.5) + row1(4.5) + row2 + small pad
-        const siBoxY0 = sy; // remember box top
-        drawGrayRow(doc, 'Site Information', CM, sy, cw);
-        doc.setDrawColor(...TEAL); doc.setLineWidth(LW_BOX);
-        doc.rect(CM, sy, cw, ROW_HDR + siBoxH, 'S');
-        sy += ROW_HDR + 3.5; // 3.5mm clears the header bottom border from the text
-        const c3 = cw / 3;
-        drawLV(doc, 'IOGC File #', c.iogcFileNumber, CM + BOX_PAD, sy, c3 - BOX_PAD, 8);
-        drawLV(doc, 'Legal Location', c.legalLocation, CM + c3 + BOX_PAD, sy, c3 - BOX_PAD, 8);
-        drawLV(doc, 'Province', c.province, CM + c3 * 2 + BOX_PAD, sy, c3 - BOX_PAD, 8); sy += 4.5;
-        drawLV(doc, 'Reserve Name and Number', c.reserveNameNumber, CM + BOX_PAD, sy, cw - BOX_PAD * 2, 8);
-        // Jump past box bottom — notes are outside the box, no border, more breathing room
-        sy = siBoxY0 + ROW_HDR + siBoxH + 5;
-        doc.setFontSize(7.5); doc.setFont('times', 'italic'); doc.setTextColor(...TEAL);
-        if (c.auditType === '1st Year') {
-            doc.text('*First year environmental audits should include Sections A\u2013F.', CM, sy);
-        } else {
-            doc.text('*Subsequent year environmental audits should include Sections B\u2013F.', CM, sy);
-        }
-        doc.setTextColor(...BLACK); sy += 5;
-        return sy;
-    };
-
-    const A = data.sectionA || {};
-    const B = data.sectionB || {};
-    const C = data.sectionC || {};
-    const D = data.sectionD || {};
-    const E = data.sectionE || {};
-    const isFirstYear = c.auditType === '1st Year';
-
-    // ══════════════════════════════════════════════════════════════
-    // SECTION A — FIRST YEAR REQUIREMENTS (only if first year audit)
-    // ══════════════════════════════════════════════════════════════
-    if (isFirstYear) {
-        y = await startSectionPage(true); // first section page — show site info header
-        y = drawSectionBar(doc, 'A \u2013 FIRST YEAR (ONLY) ENVIRONMENTAL AUDIT REQUIREMENTS', y, cw);
-        const qsA = [
-            { num: '1', text: 'Was an Environmental Monitor required during construction?', fields: [
-                { label: 'Required', value: A.q1EnvMonitorRequired, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Monitor Name', value: A.q1MonitorName },
-                { label: 'Monitor Company', value: A.q1MonitorCompany },
-                { label: 'Start of Construction Date', value: A.q1StartConstructionDate },
-                { label: 'Construction Method', value: A.q1ConstructionMethod },
-                { label: 'Soil Handling', value: A.q1SoilHandling },
-                { label: 'Soil Handling Explanation', value: A.q1SoilHandlingExplain },
-                { label: 'Spud Date', value: A.q1SpudDate },
-                { label: 'Setbacks', value: A.q1Setbacks },
-                { label: 'Comments', value: A.q1Comments },
-            ]},
-            { num: '2', text: 'Was a First Nation Liaison present during construction?', fields: [
-                { label: 'FN Liaison Present', value: A.q2FnLiaison, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Liaison Name', value: A.q2LiaisonName },
-                { label: 'Cultural Sites Identified', value: A.q2CulturalSites, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Comments', value: A.q2Comments },
-            ]},
-            { num: '3', text: 'Was a Wildlife/Vegetation Survey conducted prior to construction?', fields: [
-                { label: 'Survey Conducted', value: A.q3WildlifeSurvey, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Comments', value: A.q3Comments },
-            ]},
-            { num: '4', text: 'Was additional mitigation required?', fields: [
-                { label: 'Additional Mitigation Required', value: A.q4AdditionalMitigation, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Comments', value: A.q4Comments },
-            ]},
-            { num: '5', text: 'Were any fence alterations required?', fields: [
-                { label: 'Fence Alterations', value: A.q5FenceAlterations, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Comments', value: A.q5Comments },
-            ]},
-            { num: '6', text: 'Was water well testing conducted?', fields: [
-                { label: 'Water Well Testing', value: A.q6WaterWellTesting, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Results Included', value: A.q6ResultsIncluded, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Comments', value: A.q6Comments },
-            ]},
-            { num: '7', text: 'Waste Location and Drilling Mud Disposal', fields: [
-                { label: 'Waste Location on Reserve', value: A.q7ReserveLocation },
-                { label: 'Compliance with Provincial Regulations', value: A.q7ComplianceWithRegs, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Mud Type', value: A.q7MudType },
-                { label: 'Sump Type', value: A.q7SumpType },
-                { label: 'Disposal Methods', value: (A.q7DisposalMethods || []).join(', ') },
-                { label: 'Comments', value: A.q7Comments },
-            ]},
-            { num: '8', text: 'Was landspray conducted on-reserve?', fields: [
-                { label: 'Landspray on Reserve', value: A.q8LandsprayOnReserve, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Report Attached', value: A.q8ReportAttached, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Meets Criteria', value: A.q8MeetsCriteria, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            ]},
-            { num: '9', text: 'Timber / Merchantable Timber Methods', fields: [
-                { label: 'Methods Used', value: (A.q9TimberMethods || []).join(', ') },
-                { label: 'FN Notification', value: A.q9FnNotification, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            ]},
-            { num: '10', text: 'Progressive Reclamation', fields: [
-                { label: 'Progressive Reclamation', value: A.q10ProgressiveReclamation, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Slopes Contoured to Surrounding Area', value: A.q10SlopesContoured, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Soils Re-spread over Non-Use Portion', value: A.q10SoilsRespread, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Vegetation Method', value: A.q10VegetationMethod },
-                { label: 'Certified Seed Analysis', value: A.q10CertifiedSeed, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Vegetation Establishment', value: A.q10VegetationEstablishment, type: 'radio', options: ['Good', 'Fair', 'Poor', 'N/A'] },
-                { label: 'Comments', value: A.q10Comments },
-            ]},
-            { num: '11', text: 'Was construction cleanup completed?', fields: [
-                { label: 'Construction Cleanup', value: A.q11ConstructionCleanup, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-                { label: 'Comments', value: A.q11Comments },
-            ]},
-        ];
-        y = await renderTxtQs(doc, data, qsA, y, cw, maxY, contPage, drawFooter, null);
-    }
-
-    // ══════════════════════════════════════════════════════════════
-    // SECTION B — VEGETATION
-    // ══════════════════════════════════════════════════════════════
-    y = await startSectionPage(!isFirstYear); // first section page only if not a 1st year audit
-    y = drawSectionBar(doc, 'B \u2013 VEGETATION MONITORING AND MANAGEMENT', y, cw);
-    const qsB = [
-        { num: '12', text: 'Weed / Invasive Species List', fields: [
-            { label: 'Weed Species Present', value: B.q12WeedList },
-            { label: 'Comments', value: B.q12Comments },
-        ]},
-        { num: '13', text: 'Vegetation Status and Condition', fields: [
-            { label: 'Vegetation Status', value: B.q13VegetationStatus, type: 'radio', options: ['Good', 'Fair', 'Poor', 'N/A'] },
-            { label: 'Stressed Vegetation On-Site or Off-Site', value: B.q13StressedVegetation, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Bare Spots On-Site or Off-Site', value: B.q13BareSpots, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: B.q13Comments },
-        ]},
-        { num: '14', text: 'Weed Monitoring and Control Program', fields: [
-            { label: 'Weed Monitoring Plan in Place', value: B.q14WeedMonitoringPlan, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Weed Control Strategies', value: (B.q14WeedControlOptions || []).join(', ') },
-            { label: 'Control Notes', value: B.q14WeedControlStrategies },
-            { label: 'Ongoing Inspections for Weed Species', value: B.q14OngoingInspections, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Compliant with Provincial Regulations', value: B.q14CompliantWithRegs, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: B.q14Comments },
-        ]},
+    // ── Package contents ────────────────────────────────────────────────────
+    y = pager.newPage();
+    const yr = (str(c.auditDate).match(/(19|20)\d{2}/) || [String(new Date().getFullYear())])[0];
+    font(doc, 'normal', 12, TEAL); doc.text(`${yr} AUDIT PACKAGE CONTENTS`, L, y + 1);
+    y += 13;
+    font(doc, 'bold', 12); doc.text('1.  IOGC SURFACE LEASE ENVIRONMENTAL AUDIT COVER SHEET', L, y); y += 10.5;
+    doc.text('2.  IOGC SURFACE LEASE ENVIRONMENTAL AUDIT', L, y); y += 10.5;
+    const toc = [
+        [`A \u2013 FIRST YEAR (ONLY) ENVIRONMENTAL AUDIT REQUIREMENTS${firstYear ? '' : ' \u2013 Not applicable'}`],
+        ['B \u2013 VEGETATION MONITORING AND MANAGEMENT'],
+        ['C \u2013 GENERAL HOUSE KEEPING', ['General', 'Topography/Surface Drainage', 'Water Features/Waterbodies'], true],
+        ['D \u2013 ENVIRONMENTAL PROTECTION AND SAFETY', ['Lease Access and Security', 'Chemical Storage and Containment', 'Spill Prevention, Response and Reporting', 'Emergency Response Plan (ERP) and Safety'], true],
+        ['E \u2013 OVERALL/SUMMARY ENVIRONMENTAL AUDIT'],
+        ['F \u2013 ENVIRONMENTAL AUDIT ATTACHMENTS', ['Copy of the IOGC Environmental Protection Terms Letter', 'Site Sketch and Survey', 'Site Photos', 'Follow Up Compliance Reporting \u2013 Photo Log'], false],
     ];
-    y = await renderTxtQs(doc, data, qsB, y, cw, maxY, contPage, drawFooter, null);
-
-    // ══════════════════════════════════════════════════════════════
-    // SECTION C — GENERAL HOUSEKEEPING
-    // ══════════════════════════════════════════════════════════════
-    y = await startSectionPage(false);
-    y = drawSectionBar(doc, 'C \u2013 GENERAL HOUSEKEEPING', y, cw);
-    const qsC = [
-        { num: '15', text: 'Activity Status of Lease', fields: [
-            { label: 'Activity Status', value: C.q15Activity, type: 'radio', options: ['Active', 'Suspended', 'Abandoned', 'Active Reclamation', 'Not Built'] },
-            { label: 'Comments', value: C.q15Comments },
-        ]},
-        { num: '16', text: 'Land Use and Access Road Condition', fields: [
-            { label: 'Land Use', value: C.q16Landuse },
-            { label: 'Access Road Conditions', value: C.q16AccessRoadConditions },
-            { label: 'Comments', value: C.q16Comments },
-        ]},
-        { num: '17', text: 'Topography / Surface Drainage', fields: [
-            { label: 'Low Spots / Slumping', value: C.q17LowSpotsSlumping, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Rutting', value: C.q17Rutting, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Lease Accessibility', value: C.q17LeaseAccessibility },
-            { label: 'Comments', value: C.q17Comments },
-        ]},
-        { num: '18', text: 'Traffic and Site Access Controls', fields: [
-            { label: 'Traffic', value: C.q18Traffic },
-            { label: 'Comments', value: C.q18Comments },
-        ]},
-        { num: '19', text: 'Lease Berm Condition', fields: [
-            { label: 'Berm Condition', value: C.q19LeaseBermCondition, type: 'radio', options: ['Good', 'Fair', 'Poor', 'N/A'] },
-            { label: 'Comments', value: C.q19Comments },
-        ]},
-        { num: '20', text: 'Flare Stack / Incinerator', fields: [
-            { label: 'Flare Stack Present', value: C.q20FlareStack, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: C.q20Comments },
-        ]},
-        { num: '21', text: 'Odour Detection', fields: [
-            { label: 'Odour Detected', value: C.q21OdourDetection, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: C.q21Comments },
-        ]},
-        { num: '22', text: 'Unused Equipment and Felled Trees', fields: [
-            { label: 'Unused Equipment Removed', value: C.q22UnusedEquipmentRemoved, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Felled Trees / Log Decks Removed', value: C.q22FelledTreesRemoved, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: C.q22Comments },
-        ]},
-        { num: '23', text: 'Garbage / Debris', fields: [
-            { label: 'Garbage / Debris Condition', value: C.q23GarbageDebris, type: 'radio', options: ['Good', 'Fair', 'Poor', 'N/A'] },
-            { label: 'Comments', value: C.q23Comments },
-        ]},
-        { num: '24', text: 'Reported Complaints', fields: [
-            { label: 'Reported Complaints', value: C.q24ReportedComplaints, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Investigated', value: C.q24Investigated, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: C.q24Comments },
-        ]},
-        { num: '25', text: 'Drainage, Ponding and Waterbody Conditions', fields: [
-            { label: 'Drainage Condition', value: C.q25Drainage, type: 'radio', options: ['Good', 'Fair', 'Poor', 'N/A'] },
-            { label: 'Ponding Present', value: C.q25Ponding, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Aquatic Vegetation', value: C.q25AquaticVegetation, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: C.q25Comments },
-        ]},
-        { num: '26', text: 'Pump-Off / Sump Conditions', fields: [
-            { label: 'Pump-Off Required', value: C.q26PumpOff, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Frequency', value: C.q26Frequency },
-            { label: 'Erosion Present', value: C.q26Erosion, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: C.q26Comments },
-        ]},
-        { num: '27', text: 'Erosion Control Measures', fields: [
-            { label: 'Erosion Control Effectiveness', value: C.q27ErosionControl, type: 'radio', options: ['Effective', 'Partially Effective', 'Not Effective', 'N/A'] },
-            { label: 'Comments', value: C.q27Comments },
-        ]},
-        { num: '28', text: 'Waterbodies and Setbacks', fields: [
-            { label: 'Waterbodies Present', value: C.q28Waterbodies, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Distance to Waterbody', value: C.q28Distance },
-            { label: 'Area', value: C.q28Area },
-            { label: 'Buffer Maintained', value: C.q28Buffer, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Mitigation Measures', value: C.q28Mitigation },
-            { label: 'Comments', value: C.q28Comments },
-        ]},
-        { num: '29', text: 'Permits and Authorizations', fields: [
-            { label: 'All Permits in Place', value: C.q29PermitsAuthorization, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Ongoing Permit Requirements', value: C.q29OngoingPermits },
-            { label: 'Comments', value: C.q29Comments },
-        ]},
-    ];
-    y = await renderTxtQs(doc, data, qsC, y, cw, maxY, contPage, drawFooter,
-        [{ beforeQ: '15', title: 'General' }, { beforeQ: '25', title: 'Topography/Surface Drainage' }, { beforeQ: '28', title: 'Water Features/Waterbodies' }]);
-
-    // ══════════════════════════════════════════════════════════════
-    // SECTION D — ENVIRONMENTAL PROTECTION AND SAFETY
-    // ══════════════════════════════════════════════════════════════
-    y = await startSectionPage(false);
-    y = drawSectionBar(doc, 'D \u2013 ENVIRONMENTAL PROTECTION AND SAFETY', y, cw);
-    const qsD = [
-        { num: '30', text: 'Signage and Lease Identification', fields: [
-            { label: 'Signage Compliance', value: D.q30Signage, type: 'radio', options: ['In compliance', 'Not in compliance', 'N/A'] },
-            { label: 'Visible', value: D.q30Visible, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Legible', value: D.q30Legible, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Hotline Number Posted', value: D.q30Hotline, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q30Comments },
-        ]},
-        { num: '31', text: 'Fencing and Lease Boundary', fields: [
-            { label: 'Fencing Present', value: D.q31Fencing, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Human Restriction', value: D.q31HumanRestriction, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Livestock Restriction', value: D.q31LivestockRestriction, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Fence Maintained', value: D.q31Maintained, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Texas Gate Condition', value: D.q31TexasGateCondition },
-            { label: 'Comments', value: D.q31Comments },
-        ]},
-        { num: '32', text: 'Culverts and Drainage Structures', fields: [
-            { label: 'Culverts Present', value: D.q32Culverts, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Properly Installed', value: D.q32ProperlyInstalled, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Correct Size', value: D.q32CorrectSize, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Properly Maintained', value: D.q32ProperlyMaintained, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q32Comments },
-        ]},
-        { num: '33', text: 'Surface Casing Vent', fields: [
-            { label: 'Surface Casing Vent Present', value: D.q33SurfaceCasingVent, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Open / Closed', value: D.q33OpenClosed },
-            { label: 'Clearance', value: D.q33Clearance },
-            { label: 'Comments', value: D.q33Comments },
-        ]},
-        { num: '34', text: 'Wellhead Valves and Bull Plugs', fields: [
-            { label: 'Wellhead Valves', value: D.q34WellheadValves, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Bull Plugs', value: D.q34BullPlugs, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q34Comments },
-        ]},
-        { num: '35', text: 'Chemical Storage and Containment', fields: [
-            { label: 'Chemical Storage Present', value: D.q35ChemicalStorage, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Sealed / Contained', value: D.q35Sealed, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'WHMIS Labels', value: D.q35Whmis, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'MSDS Available', value: D.q35Msds, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q35Comments },
-        ]},
-        { num: '36', text: 'Tanks and Vessels', fields: [
-            { label: 'Tanks Present', value: D.q36Tanks, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'In Good Repair', value: D.q36InGoodRepair, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q36Comments },
-        ]},
-        { num: '37', text: 'Reportable Spills', fields: [
-            { label: 'Reportable Spills', value: D.q37ReportableSpills, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Spill Date', value: D.q37SpillDate },
-            { label: 'Substance', value: D.q37Substance },
-            { label: 'Volume', value: D.q37Volume },
-            { label: 'Authorities Notified', value: D.q37Notified, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q37Comments },
-        ]},
-        { num: '38', text: 'Surface Staining / Contamination', fields: [
-            { label: 'Surface Staining Present', value: D.q38SurfaceStaining, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'On-Site', value: D.q38OnSite, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Off-Site', value: D.q38OffSite, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q38Comments },
-        ]},
-        { num: '39', text: 'Emergency Response Plan (ERP)', fields: [
-            { label: 'ERP Compliance', value: D.q39Erp, type: 'radio', options: ['In compliance', 'Not in compliance', 'N/A'] },
-            { label: 'ERP in Place', value: D.q39ErpInPlace, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q39Comments },
-        ]},
-        { num: '40', text: 'ERP Exercise / Practice', fields: [
-            { label: 'ERP Exercise Conducted', value: D.q40ErpExercise, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Date', value: D.q40Date },
-            { label: 'Comments', value: D.q40Comments },
-        ]},
-        { num: '41', text: 'Excavation Hazards', fields: [
-            { label: 'Excavation Hazards Present', value: D.q41ExcavationHazards, type: 'radio', options: ['Yes', 'No', 'N/A'] },
-            { label: 'Comments', value: D.q41Comments },
-        ]},
-    ];
-    y = await renderTxtQs(doc, data, qsD, y, cw, maxY, contPage, drawFooter,
-        [{ beforeQ: '30', title: 'Lease Access and Security' }, { beforeQ: '35', title: 'Chemical Storage and Containment' }, { beforeQ: '37', title: 'Spill Prevention, Response and Reporting' }, { beforeQ: '39', title: 'Emergency Response Plan (ERP) and Safety' }]);
-
-    // ══════════════════════════════════════════════════════════════
-    // SECTION E — OVERALL / SUMMARY
-    // ══════════════════════════════════════════════════════════════
-    y = await startSectionPage(false);
-    y = drawSectionBar(doc, 'E \u2013 OVERALL/SUMMARY ENVIRONMENTAL AUDIT', y, cw);
-    const qsE = [
-        { num: '42', text: 'IOGC Environmental Protection Terms Compliance', fields: [
-            { label: 'IOGC Terms Compliance', value: E.q42IogcTerms, type: 'radio', options: ['In compliance', 'Not in compliance', 'N/A'] },
-            { label: 'Comments', value: E.q42Comments },
-        ]},
-        { num: '43', text: 'Compliance with Other Applicable Regulations', fields: [
-            { label: 'Other Regulations Compliance', value: E.q43OtherRegulations, type: 'radio', options: ['In compliance', 'Not in compliance', 'N/A'] },
-            { label: 'Comments', value: E.q43Comments },
-        ]},
-        { num: '44', text: 'Summary of Non-Compliance Issues', fields: [
-            { label: 'Summary', value: E.q44SummaryNonCompliance, primary: true },
-        ]},
-        { num: '45', text: 'Non-Compliance Follow-Up Requirements', fields: [
-            { label: 'Follow-Up Requirements', value: E.q45NonComplianceFollowUp, primary: true },
-        ]},
-        { num: '46', text: 'Overall Compliance Status', fields: [
-            { label: 'Overall Compliance', value: E.q46OverallCompliance, type: 'radio', options: ['In compliance', 'Not in compliance', 'N/A'] },
-            { label: 'Comments', value: E.q46Comments },
-        ]},
-    ];
-    y = await renderTxtQs(doc, data, qsE, y, cw, maxY, contPage, drawFooter, null);
-
-    // ══════════════════════════════════════════════════════════════
-    // SECTION F — ATTACHMENTS (text descriptions)
-    // ══════════════════════════════════════════════════════════════
-    y = await startSectionPage(false);
-    y = drawSectionBar(doc, 'F \u2013 ENVIRONMENTAL AUDIT ATTACHMENTS', y, cw);
-    const attachItems = [
-        { id: 'F-1', title: 'Copy of the IOGC Environmental Protection Terms Letter', desc: 'A copy of the current IOGC Environmental Protection Terms Letter applicable to this lease must be included as an attachment to this audit report.' },
-        { id: 'F-2', title: 'Site Sketch and Survey', desc: 'A site sketch or survey drawing showing all surface structures, berm locations, fencing, gates, access roads, sumps, and any other relevant features must be included.' },
-        { id: 'F-3', title: 'Site Photographs', desc: 'The audit must include captioned colour photographs. The location and direction of photographs should be indicated on a site sketch or diagram.' },
-        { id: 'F-4', title: 'Follow-Up Compliance Reporting \u2013 Photo Log', desc: 'For leases with non-compliance items, include captioned photographs and written descriptions of all corrective actions taken.' },
-    ];
-    for (const item of attachItems) {
-        y = await ensureSpace(22, y);
-        doc.setFontSize(9); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-        doc.text(`${item.id}  \u2013  ${item.title}`, CM, y); y += 5;
-        doc.setFont('times', 'normal'); doc.setTextColor(...BLACK); doc.setFontSize(8.5);
-        const lines = doc.splitTextToSize(item.desc, cw);
-        doc.text(lines, CM, y); y += doc.getTextDimensions(lines).h + 6;
+    for (const [t, subs, dash] of toc) {
+        font(doc, 'normal', 12); doc.text(t, L + 12, y); y += 5.9;
+        for (const s of subs || []) {
+            if (dash) { doc.text('-', L + 24, y); doc.text(s, L + 30, y); } else doc.text(s, L + 24, y);
+            y += 5.9;
+        }
     }
-    drawFooter(doc, data);
-
-    // ══════════════════════════════════════════════════════════════
-    // PHOTO LOG — F-3 / F-4  (disabled — photos handled externally)
-    // ══════════════════════════════════════════════════════════════
-    if (false) {
-    const photos = (data.photos || []);
-    const CAP_W = Math.round(cw * 0.33);
-    const IMG_W = cw - CAP_W;
-    const ROW_H = 88;
-    const CPAD  = 3;
-    const lineHpx = 7.5 * 1.15 * (25.4 / 72);
-
-    const drawPhotoRow = (ph, px, py, rowH) => {
-        if (!rowH) rowH = ROW_H;
-        doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-        doc.rect(px, py, cw, rowH, 'S');
-        doc.line(px + CAP_W, py, px + CAP_W, py + rowH);
-        doc.setFillColor(248, 248, 248);
-        doc.rect(px, py, CAP_W, rowH, 'F');
-
-        // Badge
-        doc.setFillColor(...TEAL);
-        doc.rect(px + CPAD - 1, py + CPAD - 1, CAP_W - CPAD * 2 + 2, 7, 'F');
-        doc.setFontSize(8); doc.setFont('times', 'bold'); doc.setTextColor(...WHITE);
-        doc.text(ph.photoNumber ? `Photo ${ph.photoNumber}` : 'Photo', px + CAP_W / 2, py + CPAD + 3.5, { align: 'center' });
-        doc.setTextColor(...BLACK);
-
-        let ty = py + CPAD + 9;
-        doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(LW_LIGHT);
-        doc.line(px + 1, ty - 1, px + CAP_W - 1, ty - 1);
-
-        // Description
-        const descMaxW = CAP_W - CPAD * 2 - 8;
-        doc.setFontSize(7.5); doc.setFont('times', 'bold'); doc.setTextColor(...BLACK);
-        const descLines = doc.splitTextToSize(ph.description || '', descMaxW);
-        const metaH = 14;
-        const bottomLimit = py + rowH - CPAD - metaH;
-        const maxLines = Math.max(1, Math.min(Math.floor((bottomLimit - ty - lineHpx) / lineHpx), descLines.length));
-        if (descLines.length > 0) {
-            doc.text(descLines.slice(0, maxLines), px + CPAD, ty + lineHpx);
-            ty += maxLines * lineHpx + 3;
-        }
-
-        // Metadata
-        doc.setFont('times', 'normal'); doc.setFontSize(7); doc.setTextColor(60, 60, 60);
-        const metaW = CAP_W - CPAD * 2 - 5;
-        if (ph.location) {
-            doc.setFont('times', 'bold'); doc.text('Location:', px + CPAD, ty);
-            doc.setFont('times', 'normal');
-            doc.text((doc.splitTextToSize(ph.location, metaW - 14)[0] || ''), px + CPAD + 14, ty);
-            ty += 4;
-        }
-        if (ph.direction) {
-            doc.setFont('times', 'bold'); doc.text('Direction:', px + CPAD, ty);
-            doc.setFont('times', 'normal');
-            doc.text(ph.direction, px + CPAD + 15, ty);
-            ty += 4;
-        }
-        if (ph.date) {
-            doc.setFont('times', 'bold'); doc.text('Date:', px + CPAD, ty);
-            doc.setFont('times', 'normal'); doc.text(ph.date, px + CPAD + 9, ty);
-        }
-        doc.setTextColor(...BLACK);
-
-        // Photo image
-        const imgX = px + CAP_W;
-        if (ph.imageUrl) {
-            try {
-                const fmt = (ph.imageUrl || '').includes('data:image/png') ? 'PNG' : 'JPEG';
-                doc.addImage(ph.imageUrl, fmt, imgX + 0.5, py + 0.5, IMG_W - 1, rowH - 1);
-            } catch { /* skip */ }
-        } else {
-            doc.setFontSize(9); doc.setFont('times', 'italic'); doc.setTextColor(170, 170, 170);
-            doc.text('[ Photograph ]', imgX + IMG_W / 2, py + rowH / 2, { align: 'center' });
-            doc.setTextColor(...BLACK);
-        }
-    };
-
-    const drawPhotoPageHdr = (title) => {
-        let py = CM + 14;
-        doc.setFontSize(13); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-        doc.text(title || 'PHOTOGRAPHIC LOG', pw / 2, py, { align: 'center' });
-        py += 3;
-        doc.setDrawColor(...TEAL); doc.setLineWidth(0.5);
-        doc.line(CM, py, CM + cw, py);
-        py += 5;
-        // Metadata table: left col / right col
-        const half = cw / 2;
-        const lx = CM; const rx = CM + half + 2;
-        doc.setFontSize(8.5); doc.setTextColor(...BLACK);
-        const meta = [
-            ['Proponent', c.lesseeName || data.proponent || ''],
-            ['Project Name', data.projectName || ''],
-            ['Location', c.legalLocation || data.location || ''],
-        ];
-        const metaR = [
-            ['Date', c.auditDate || data.date || ''],
-            ['X-Terra Project', data.projectNumber || ''],
-            ['Surface Lease', c.iogcFileNumber || data.surfaceLeaseOS || ''],
-        ];
-        for (let i = 0; i < meta.length; i++) {
-            const ry = py + i * 5;
-            const lbl = `${meta[i][0]}: `; doc.setFont('times', 'bold'); doc.text(lbl, lx, ry);
-            doc.setFont('times', 'normal'); doc.text(meta[i][1], lx + doc.getTextWidth(lbl), ry);
-            const lblR = `${metaR[i][0]}: `; doc.setFont('times', 'bold'); doc.text(lblR, rx, ry);
-            doc.setFont('times', 'normal'); doc.text(metaR[i][1], rx + doc.getTextWidth(lblR), ry);
-        }
-        py += meta.length * 5 + 2;
-        doc.setDrawColor(...LIGHT_LINE); doc.setLineWidth(0.3);
-        doc.line(CM, py, CM + cw, py);
-        py += 3;
-        return py;
-    };
-
-    // Split into site photos vs follow-up photos based on a tag, or just render all as site photos
-    const sitePhotos   = photos.filter(p => !p.isFollowUp);
-    const followUpPhts = photos.filter(p => p.isFollowUp);
-
-    const renderPhotoSection = async (photoArr, title) => {
-        if (photoArr.length === 0) return;
-        const totalPages = Math.ceil(photoArr.length / 2);
-        for (let i = 0; i < photoArr.length; i += 2) {
-            await contPage();
-            const pageNum = Math.floor(i / 2) + 1;
-            const py = drawPhotoPageHdr(title);
-            // Page number bottom-right inside the page (before footer)
-            doc.setFontSize(7.5); doc.setFont('times', 'normal'); doc.setTextColor(80, 80, 80);
-            doc.text(`Page ${pageNum} of ${totalPages}`, pw - CM, py - 3, { align: 'right' });
-            doc.setTextColor(...BLACK);
-            // Available height for two photo rows
-            const availH = maxY - py - 4;
-            const rowH2 = Math.floor(availH / 2);
-            drawPhotoRow(photoArr[i], CM, py, rowH2);
-            const row2Y = py + rowH2 + 2;
-            if (i + 1 < photoArr.length) {
-                drawPhotoRow(photoArr[i + 1], CM, row2Y, rowH2);
-            } else {
-                doc.setDrawColor(...TEAL); doc.setLineWidth(LW_GRID);
-                doc.rect(CM, row2Y, cw, rowH2, 'S');
-                doc.line(CM + CAP_W, row2Y, CM + CAP_W, row2Y + rowH2);
-                doc.setFillColor(248, 248, 248);
-                doc.rect(CM, row2Y, CAP_W, rowH2, 'F');
-            }
-            drawFooter(doc, data);
-        }
-    };
-
-    if (sitePhotos.length > 0) {
-        await renderPhotoSection(sitePhotos, 'PHOTOGRAPHIC LOG');
-    } else {
-        // Show two placeholder rows so the report always has a photo log section
-        const placeholders = [{ photoNumber: '1' }, { photoNumber: '2' }];
-        await contPage();
-        const py = drawPhotoPageHdr('PHOTOGRAPHIC LOG');
-        drawPhotoRow(placeholders[0], CM, py, ROW_H);
-        drawPhotoRow(placeholders[1], CM, py + ROW_H + 2, ROW_H);
-        drawFooter(doc, data);
-    }
-    if (followUpPhts.length > 0) {
-        await renderPhotoSection(followUpPhts, 'FOLLOW UP COMPLIANCE REPORTING');
-    }
-    } // end if (false) — photo log disabled
-
-    // ══════════════════════════════════════════════════════════════
-    // LIMITATIONS AND QUALIFICATIONS
-    // ══════════════════════════════════════════════════════════════
-    y = await ensureSpace(50, y);
     y += 6;
-    doc.setFontSize(11); doc.setFont('times', 'bold'); doc.setTextColor(...TEAL);
-    doc.text('3.  LIMITATIONS AND QUALIFICATIONS', CM, y);
-    doc.setTextColor(...BLACK); y += 3;
-    doc.setDrawColor(...TEAL); doc.setLineWidth(0.4);
-    doc.line(CM, y, CM + cw, y); y += 6;
+    font(doc, 'bold', 12); doc.text('3.  LIMITATIONS AND QUALIFICATIONS', L, y);
 
-    const limitationsText = 'This document is intended for the exclusive use of the company, organization, or individual for whom it has been prepared. X-Terra Environmental Services Ltd. (X-Terra) does not accept any responsibility to any third party for the use of information presented in this report, or decisions made or actions taken based on its content. Other than by the named client, copying or distribution of this report or use of or reliance on the information contained herein, in whole or in part, is not permitted without the expressed written permission of X-Terra. Nothing in this report is intended to constitute or provide a \u201clegal opinion\u201d. In conducting the environmental audit, X-Terra has exercised reasonable skill, care, and diligence to assess the information acquired during the preparation of this report. No other representations, warranties or guarantees are made concerning the accuracy or completeness of the data or conclusions contained within this report, including no assurance that this assessment has uncovered all potential liabilities associated with the identified property. This report provides an assessment of environmental site conditions at the time of the environmental audit and was based on information obtained by and/or provided to X-Terra. Activities at the property subsequent to X-Terra\u2019s assessment may have significantly altered the property\u2019s condition. There is a potential for unknown, unidentified, or unforeseen surface and subsurface environmental conditions to be different than summarized within this report. There are no assurances regarding the accuracy and completeness of this information. All information received from the client or third parties in the preparation of this report has been assumed by X-Terra to be correct. X-Terra assumes no responsibility for any deficiency or inaccuracy in information received from others. Conclusions made within this report are a professional opinion at the time of the writing of this report, not a certification of the property\u2019s environmental condition. Any liability associated with the assessment is limited to the fees paid for the assessment and the final report.';
-    doc.setFontSize(10); doc.setFont('times', 'normal'); doc.setTextColor(...BLACK);
-    const limLines = doc.splitTextToSize(limitationsText, cw);
-    doc.text(limLines, CM, y);
-    y += doc.getTextDimensions(limLines).h + 4;
+    // ── 1. Cover sheet ──────────────────────────────────────────────────────
+    y = pager.newPage();
+    const heading = (t, yy, size = 12) => { font(doc, 'normal', size, TEAL); doc.text(t, L, yy); return yy; };
+    heading('1.  INDIAN OIL AND GAS CANADA (IOGC) SURFACE LEASE ENVIRONMENTAL AUDIT COVER SHEET', y + 6);
+    y += 11;
+    const CS = 10.5, CLH = 5.2; // cover rows
+    const hdrRow = (t) => {
+        doc.setFillColor(...HDR_FILL); doc.setDrawColor(...BLACK); doc.setLineWidth(0.25);
+        doc.rect(L, y, W, CLH, 'FD');
+        font(doc, 'bold', CS); doc.text(t, L + PAD, y + CLH * 0.72);
+        y += CLH;
+    };
+    const plainRow = (drawFn, h = CLH) => {
+        doc.setDrawColor(...BLACK); doc.setLineWidth(0.25);
+        doc.rect(L, y, W, h, 'S');
+        drawFn(y + CLH * 0.72);
+        y += h;
+    };
+    // Label + value on one line; long values shrink to fit the cell rather than being cut off.
+    const lv = (lab, val, x, base, maxW) => {
+        let size = CS;
+        const fits = () => { font(doc, 'bold', size); const lw = doc.getTextWidth(lab + ' '); font(doc, 'normal', size); return lw + doc.getTextWidth(str(val)) <= maxW; };
+        while (size > 7 && !fits()) size -= 0.5;
+        font(doc, 'bold', size); doc.text(lab, x, base);
+        const lw = doc.getTextWidth(lab + ' ');
+        font(doc, 'normal', size); doc.text(doc.splitTextToSize(str(val), Math.max(maxW - lw, 10))[0] || '', x + lw, base);
+    };
+    const included = (v, opt) => {
+        const s = str(v).toLowerCase();
+        if (opt === 'Included') return s === 'included' || s === 'yes';
+        if (opt === 'Not Included' || opt === 'not included') return s === 'not included' || s === 'no';
+        return s === opt.toLowerCase() || (opt === 'N/A' && /^n\/?a$/.test(s));
+    };
 
-    drawFooter(doc, data);
-
-    // Output
-    const buffer   = doc.output('arraybuffer');
-    const loc      = (c.legalLocation || data.location || 'iogc_audit').replace(/[^a-zA-Z0-9\-_]/g, '_').toLowerCase();
-    const filename = `${loc}_iogc_audit.pdf`;
-
-    // Merge Section F attachments (base64-encoded PDFs) into the output
-    const sectionF = data.sectionF;
-    const attachments = sectionF ? [
-        sectionF.termsLetter, sectionF.siteSketch,
-        sectionF.sitePhotos, sectionF.followUpReport,
-    ].filter(a => a?.included && a?.fileData) : [];
-
-    if (attachments.length === 0) {
-        return { buffer: new Uint8Array(buffer), filename };
+    hdrRow('Site Information');
+    {
+        const c1 = 44.5, c2 = 74.6;
+        plainRow(b => {
+            lv('IOGC File #:', c.iogcFileNumber, L + PAD, b, c1 - PAD * 2);
+            lv('Legal Location:', c.legalLocation, L + c1 + PAD, b, c2 - PAD * 2);
+            lv('Province:', c.province, L + c1 + c2 + PAD, b, W - c1 - c2 - PAD * 2);
+            doc.line(L + c1, y, L + c1, y + CLH); doc.line(L + c1 + c2, y, L + c1 + c2, y + CLH);
+        });
+        plainRow(b => lv('Reserve Name and Number:', c.reserveNameNumber, L + PAD, b, W - PAD * 2));
+        plainRow(b => lv('Lessee Name:', c.lesseeName, L + PAD, b, W - PAD * 2));
+        plainRow(b => lv('Well Spud Date:', c.wellSpudDate, L + PAD, b, W - PAD * 2));
     }
+    hdrRow('Site Status');
+    plainRow(b => drawOpts(doc, L + PAD, b, ['Active', 'Suspended', 'Abandoned', 'Active Reclamation', 'Not Built (Surveyed only)'],
+        o => str(c.siteStatus) === o || (o.startsWith('Not Built') && str(c.siteStatus).startsWith('Not Built')), CS, 6));
+    hdrRow('Type of Site');
+    {
+        const types = c.siteTypes || [], flags = c.gasFlags || [];
+        plainRow(b => drawOpts(doc, L + PAD, b, ['Well Site', 'Access Road', 'Battery', 'Compressor', 'Produced Water Disposal'], o => types.includes(o), CS, 4));
+        plainRow(b => {
+            const end = drawOpts(doc, L + PAD, b, ['Pipeline Riser', 'Other (Specify):'], o => types.includes(o === 'Other (Specify):' ? 'Other' : o), CS, 4);
+            if (str(c.siteTypeOther)) { font(doc, 'normal', CS); doc.text(str(c.siteTypeOther), end - 2.5, b); }
+        });
+        plainRow(b => drawOpts(doc, L + PAD, b, ['Gas', 'Sour Gas', 'Oil', 'Sour Oil', 'Remote Sump', 'Tanks', 'UST'], o => flags.includes(o), CS, 4));
+    }
+    hdrRow('Date of Environmental Audit Site Inspection');
+    plainRow(b => { font(doc, 'normal', CS); doc.text(str(c.auditDate), L + PAD, b); });
+    hdrRow('Audit Type');
+    plainRow(b => drawOpts(doc, L + PAD, b, ['1st Year', '2nd Year (Pipeline)', '3 Year', '5 Year', '10 Year (Pipeline)'], o => str(c.auditType) === o, CS, 4));
+    plainRow(b => {
+        font(doc, 'normal', CS); doc.text('Copy of Environmental Audit sent to the First Nation', L + PAD, b);
+        drawOpts(doc, L + 131.5, b, ['Yes'], () => isYes(c.copySentToFirstNation), CS);
+    });
+    const incRow = (label, v) => plainRow(b => {
+        font(doc, 'normal', CS); doc.text(label, L + PAD, b);
+        doc.line(L + 152.7, y, L + 152.7, y + CLH);
+        drawOpts(doc, L + 152.7 + PAD, b, ['Included'], () => included(v, 'Included'), CS);
+    });
+    hdrRow('Report Addresses the Following');
+    incRow('All lease facilities including access road, associated borrow pits, and/or sumps', c.reportAddressesFacilities);
+    incRow('Vegetation Monitoring and Management (B)', c.reportAddressesVegetation);
+    incRow('General Housekeeping (C)', c.reportAddressesHousekeeping);
+    incRow('Environmental Protection and Safety (D)', c.reportAddressesProtection);
+    incRow('Overall/Summary Environmental Audit Requirements (E)', c.reportAddressesSummary);
+    incRow('Review of compliance with IOGC Environmental Protection Terms Letter', c.reportAddressesTermsReview);
+    hdrRow('Attachments');
+    incRow('Copy of IOGC Environmental Protection Terms Letter', c.attachTermsLetter);
+    incRow('Site sketch and survey (includes all structures such as access road, berms, USTs, etc.)', c.attachSiteSketch);
+    incRow('Site Photos', c.attachSitePhotos);
+    incRow('Follow Up Compliance Reporting \u2013 Photo Log', c.attachFollowUp);
+    hdrRow('Compliance');
+    {
+        // The cover records compliance at the time of the audit (before follow-up).
+        const auditStatus = str(c.complianceStatus) || str(E.q42IogcTerms) || str(E.q46OverallCompliance);
+        const auditOk = inComp(auditStatus);
+        plainRow(b => {
+            let x = drawOpts(doc, L + PAD, b, ['In Compliance'], () => !!auditStatus && auditOk, CS, 2);
+            x = drawOpts(doc, x + 1, b, ['Not In Compliance \u2013 Summary of non-compliance issues'], () => !!auditStatus && !auditOk, CS, 2);
+            x = drawOpts(doc, x + 1, b, ['included or'], () => included(c.nonComplianceSummaryIncluded, 'Included'), CS, 1.2);
+            drawOpts(doc, x, b, ['N/A'], () => included(c.nonComplianceSummaryIncluded, 'N/A'), CS);
+        });
+        plainRow(b => {
+            font(doc, 'normal', CS); doc.text('Recommendation(s) on how to bring site into compliance', L + PAD, b);
+            const x = drawOpts(doc, L + 128, b, ['included or'], () => included(c.recommendationsIncluded, 'Included'), CS, 1.2);
+            drawOpts(doc, x, b, ['N/A'], () => included(c.recommendationsIncluded, 'N/A'), CS);
+        });
+        plainRow(b => {
+            font(doc, 'normal', CS);
+            doc.text('Description and documentation of how site has been brought into', L + PAD, b);
+            doc.text('Compliance', L + PAD, b + CLH * 0.9);
+            let x = drawOpts(doc, L + 98, b + CLH * 0.9, ['included'], () => included(c.complianceDescriptionIncluded, 'Included'), CS, 2);
+            x = drawOpts(doc, x, b + CLH * 0.9, ['not included or'], () => included(c.complianceDescriptionIncluded, 'Not Included'), CS, 1.2);
+            drawOpts(doc, x, b + CLH * 0.9, ['N/A'], () => included(c.complianceDescriptionIncluded, 'N/A'), CS);
+        }, CLH * 1.95);
+    }
+    // Professional Declaration
+    y += 7;
+    heading('Professional Declaration', y, 12);
+    y += 9;
+    {
+        const nameLine = [str(c.declarationName), str(c.declarationDesignation)].filter(Boolean).join(', ');
+        const cols = [[L - 3, 48, 'Signature', ''], [L + 53.6, 79, 'Name and Professional Designation', nameLine], [L + 137, 42, 'Date', str(c.declarationDate)]];
+        for (const [x, w, cap, val] of cols) {
+            if (val) { font(doc, 'normal', 11, TEAL); doc.text(val, x + w / 2, y + 2, { align: 'center' }); }
+            doc.setDrawColor(...BLACK); doc.setLineWidth(0.25); doc.line(x, y + 4, x + w, y + 4);
+            font(doc, 'normal', 9.5); doc.text(cap, x + w / 2, y + 8.5, { align: 'center' });
+        }
+    }
+
+    // ── 2. Audit ────────────────────────────────────────────────────────────
+    y = pager.newPage();
+    heading('2.  INDIAN OIL AND GAS CANADA (IOGC) SURFACE LEASE ENVIRONMENTAL AUDIT', y + 3);
+    y += 9;
+    hdrRow('Site Information');
+    {
+        const c1 = 44.5, c2 = 74.6;
+        plainRow(b => {
+            lv('IOGC File #:', c.iogcFileNumber, L + PAD, b, c1 - PAD * 2);
+            lv('Legal Location:', c.legalLocation, L + c1 + PAD, b, c2 - PAD * 2);
+            lv('Province:', c.province, L + c1 + c2 + PAD, b, W - c1 - c2 - PAD * 2);
+            doc.line(L + c1, y, L + c1, y + CLH); doc.line(L + c1 + c2, y, L + c1 + c2, y + CLH);
+        });
+        plainRow(b => lv('Reserve Name and Number:', c.reserveNameNumber, L + PAD, b, W - PAD * 2));
+    }
+    y += 9;
+    for (const note of ['*First year environmental audits should include Sections A-F.', '*Subsequent year environmental audits should include Sections B-F.']) {
+        font(doc, 'normal', 11, TEAL); doc.text(note, L, y);
+        doc.setDrawColor(...TEAL); doc.setLineWidth(0.2); doc.line(L, y + 0.8, L + doc.getTextWidth(note), y + 0.8);
+        y += 7.5;
+    }
+    // Section titles and sub-headings wait for the next block so a heading
+    // is never left at the bottom of a page on its own. Space above a heading
+    // is dropped when it opens a page, so every page starts at the same place.
+    let pendingHeads = [];
+    const sectionTitle = (t) => pendingHeads.push({ t, size: 12.5, before: 9 });
+    const subTitle = (t) => pendingHeads.push({ t, size: 12, before: 7 });
+    const heads = {
+        height: (yy) => pendingHeads.reduce((h, p, i) => h + (i === 0 && yy <= TOP ? 5 : p.before) + 3.5, 0),
+        draw: (yy) => {
+            pendingHeads.forEach((p, i) => {
+                yy += i === 0 && yy <= TOP ? 5 : p.before;
+                font(doc, 'normal', p.size, TEAL); doc.text(p.t, L, yy); yy += 3.5;
+            });
+            pendingHeads = [];
+            return yy;
+        },
+    };
+    const drawQ = (q, o = {}) => { y = drawQuestion(doc, pager, q, y, { ...o, heads }); };
+
+    // Section A — printed on every audit as the form shows; answers only on 1st-year audits.
+    sectionTitle('A \u2013 FIRST YEAR (ONLY) ENVIRONMENTAL AUDIT REQUIREMENTS');
+    {
+        const a = firstYear ? A : {};
+        const eq = v => o => str(v).toLowerCase() === o.toLowerCase();
+        const has = arr => o => (arr || []).includes(o) || (o.startsWith('Other') && (arr || []).includes('Other'));
+        const cm = str(a.q1ConstructionMethod);
+        const qA = [
+            { num: 1, w: 90, rows: [
+                yn('Environmental Monitor Required:', a.q1EnvMonitorRequired),
+                pairText('Name:', a.q1MonitorName), pairText('Company:', a.q1MonitorCompany),
+                pairText('Start Construction Date:', a.q1StartConstructionDate),
+                vlist('Lease Construction Methods:', ['Single lift stripping', 'Two-lift stripping', 'Minimal Disturbance', 'Other:'],
+                    // older files stored "Single lift" / "Two-lift" without "stripping"
+                    o => (o === 'Other:' ? cm === 'Other' : !!cm && cm.toLowerCase().replace(/ stripping$/, '') === o.toLowerCase().replace(/ stripping$/, '')),
+                    { option: 'Other:', text: a.q1ConstructionMethodOther }),
+                { kind: 'pair', label: 'Soil Handling Practices:', value: [{ opts: ['Satisfactory', 'Unsatisfactory'], checked: eq(a.q1SoilHandling) }, { text: `Explain: ${str(a.q1SoilHandlingExplain)}` }] },
+                pairText('Spud Date:', a.q1SpudDate),
+                pairText('Setbacks and Timing Restrictions Maintained:', a.q1Setbacks, '(ie: Species at risk or migratory bird setbacks)'),
+                pairText('Federal Department Notification and Authorization:', a.q1FederalDept, '(ie: Dept of Fisheries and Oceans)'),
+                comments(a.q1Comments) ] },
+            { num: 2, rows: [ pairText('First Nations liaison/monitor Name:', a.q2LiaisonName), yn('Cultural sites identified:', a.q2CulturalSites), comments(a.q2Comments) ] },
+            { num: 3, rows: [ yn('Wildlife/Vegetation survey completed:', a.q3WildlifeSurvey),
+                comments(a.q3Comments, '(Identify whether a pre or post-construction wildlife or vegetation was required as per the Terms Letter. Confirm that necessary info was forwarded to the First Nation and IOGC)') ] },
+            { num: 4, rows: [ yn('Additional mitigation measures required:', a.q4AdditionalMitigation),
+                comments(a.q4Comments, '(Identify if any additional or alternative mitigation measures were taken during lease construction, drilling or interm rec - Minimal or reduces disturbance.)') ] },
+            { num: 5, rows: [ yn('Fence Alterations:', a.q5FenceAlterations), comments(a.q5Comments, '(Describe any alterations to fences)') ] },
+            { num: 6, rows: [ yn('Water well testing:', a.q6WaterWellTesting), yn('Results included:', a.q6ResultsIncluded), comments(a.q6Comments) ] },
+            { num: 7, rows: [
+                { kind: 'pair', label: 'Drilling Waste Disposal:', value: [{ opts: ['On-site', 'Off-site'], checked: eq(a.q7WasteLocation) }, { opts: ['On-Reserve', 'Off-Reserve'], checked: eq(a.q7ReserveLocation) }] },
+                yn('Compliance with provincial regulations:', a.q7ComplianceWithRegs, ['Yes']),
+                vlist('Mud Type:', ['Gel-Chemical', 'Other \u2013 Explain:'], o => (o.startsWith('Other') ? str(a.q7MudType) === 'Other' : /^gel/i.test(str(a.q7MudType))), { option: 'Other \u2013 Explain:', text: a.q7MudTypeOther }),
+                vlist('Sump Type:', ['Earth Pit', 'Sump', 'Remote Earth Pit', 'Other \u2013 Explain:'], o => (o.startsWith('Other') ? str(a.q7SumpType) === 'Other' : str(a.q7SumpType) === o), { option: 'Other \u2013 Explain:', text: a.q7SumpTypeOther }),
+                vlist('Disposal Method:', ['Landspray-While Drilling', 'Landspreading', 'Mix-Bury-Cover', 'Remote Sump', 'Other \u2013 Explain:'], has(a.q7DisposalMethods), { option: 'Other \u2013 Explain:', text: a.q7DisposalOther }),
+                pairText('Remote Sump OS #', a.q7RemoteSumpOS),
+                comments(a.q7Comments) ] },
+            { num: 8, rows: [ yn('Landspray on Reserve:', a.q8LandsprayOnReserve, ['Yes', 'No', 'N/A']), yn('Report Attached:', a.q8ReportAttached, ['Yes', 'No', 'N/A']), yn('Meets Criteria:', a.q8MeetsCriteria, ['Yes', 'No', 'N/A']) ] },
+            { num: 9, rows: [
+                vlist('Timber Management:', ['N/A', 'Rollback', 'Burning', 'Distribution of salvage', 'Salvage or cut', 'Rolled back of leaning/scarred trees', 'Mulched', 'Other \u2013 Explain:'], has(a.q9TimberMethods), { option: 'Other \u2013 Explain:', text: a.q9TimberOther }),
+                yn('Notification of FN:', a.q9FnNotification, ['Yes', 'No', 'N/A']) ] },
+            { num: 10, rows: [
+                yn('Progressive Reclamation/Interim Clean-up:', a.q10ProgressiveReclamation),
+                yn('Slopes Contoured to surrounding area:', a.q10SlopesContoured),
+                yn('Soils re-spread over non-use portion of Lease.', a.q10SoilsRespread),
+                vlist('Method of vegetation establishment', ['Natural regenerations', 'Re-seeded with approved Native mix', 'Re-seeded with certified agronomic mix', 'Other \u2013 Explain:'],
+                    o => (o.startsWith('Other') ? str(a.q10VegetationMethod) === 'Other' : str(a.q10VegetationMethod) === o), { option: 'Other \u2013 Explain:', text: a.q10VegetationMethodOther }),
+                yn('Certified Seed analysis obtained:', a.q10CertifiedSeed),
+                vlist('Vegetation establishment:', ['Excellent', 'Good', 'Fair', 'Poor'], eq(a.q10VegetationEstablishment)),
+                comments(a.q10Comments) ] },
+            { num: 11, rows: [ yn('Construction related equipment, materials, and waste removed and site generally cleaned up:', a.q11ConstructionCleanup, ['Yes', 'No', 'N/A']), comments(a.q11Comments) ] },
+        ];
+        for (const q of qA) drawQ(q, { labelW: q.w || 74 });
+    }
+
+    // Sections B–E: "Label: answer" lines, then Comments.
+    const Q = (num, lineItems, cmt, after) => ({ num, rows: [lines(...lineItems), comments(cmt), ...(after ? [lines(...after)] : [])] });
+    sectionTitle('B \u2013 VEGETATION MONITORING AND MANAGEMENT');
+    const weedStrategies = [...(B.q14WeedControlOptions || []).filter(o => o !== 'Other'), str(B.q14WeedControlStrategies)].filter(Boolean).join(', ');
+    for (const q of [
+        Q(12, [['Weed List', B.q12WeedList]], B.q12Comments),
+        Q(13, [['Vegetation Status', B.q13VegetationStatus], ['Stressed vegetation on-site or off-site', B.q13StressedVegetation], ['Bare spots on-site or off-site', B.q13BareSpots]], B.q13Comments),
+        Q(14, [['Weed Monitoring Plan', B.q14WeedMonitoringPlan], ['Weed control strategies', weedStrategies], ['Ongoing inspections for weed species', B.q14OngoingInspections], ['Compliant with provincial regulations', B.q14CompliantWithRegs]], B.q14Comments),
+    ]) drawQ(q);
+
+    sectionTitle('C \u2013 GENERAL HOUSEKEEPING');
+    subTitle('General');
+    for (const q of [
+        Q(15, [['Activity', C.q15Activity]], C.q15Comments),
+        Q(16, [['Landuse', C.q16Landuse]], C.q16Comments, [['Access Road Conditions', C.q16AccessRoadConditions]]),
+        Q(17, [['Low spots/slumping', C.q17LowSpotsSlumping], ['Rutting', C.q17Rutting], ['Lease accessibility', C.q17LeaseAccessibility]], C.q17Comments),
+        Q(18, [['Traffic', C.q18Traffic]], C.q18Comments),
+        Q(19, [['Lease Berm Condition', C.q19LeaseBermCondition]], C.q19Comments),
+        Q(20, [['Flare Stack', C.q20FlareStack]], C.q20Comments),
+        Q(21, [['Odour Detection', C.q21OdourDetection]], C.q21Comments),
+        Q(22, [['Unused equipment, supplies removed', C.q22UnusedEquipmentRemoved], ['Felled trees/log decks removed', C.q22FelledTreesRemoved]], C.q22Comments),
+        Q(23, [['Garbage/Debris Disposal and/or Control', C.q23GarbageDebris]], C.q23Comments),
+        Q(24, [['Reported complaints', C.q24ReportedComplaints], ['Investigated and follow-up actions', C.q24Investigated]], C.q24Comments),
+    ]) drawQ(q);
+    subTitle('Topography/Surface Drainage');
+    for (const q of [
+        Q(25, [['Drainage', C.q25Drainage], ['Ponding on-site', C.q25Ponding], ['Aquatic vegetation present on-site', C.q25AquaticVegetation]], C.q25Comments),
+        Q(26, [['Pump-off of Excess Water', C.q26PumpOff], ['Frequency', C.q26Frequency]], C.q26Comments, [['Erosion', C.q26Erosion]]),
+        Q(27, [['Effectiveness of erosion control', C.q27ErosionControl]], C.q27Comments),
+    ]) drawQ(q);
+    subTitle('Water Features/Waterbodies');
+    for (const q of [
+        Q(28, [['Waterbodies', C.q28Waterbodies], ['Distance from boundary of lease', C.q28Distance], ['Approximate area', C.q28Area], ['Buffer present', C.q28Buffer], ['Mitigation', C.q28Mitigation]], C.q28Comments),
+        Q(29, [['Permits/Authorization', C.q29PermitsAuthorization], ['Any ongoing permits or authorizations received', C.q29OngoingPermits]], C.q29Comments),
+    ]) drawQ(q);
+
+    sectionTitle('D \u2013 ENVIRONMENTAL PROTECTION AND SAFETY');
+    subTitle('Lease Access and Security');
+    for (const q of [
+        Q(30, [['Signage', D.q30Signage], ['Visible', D.q30Visible], ['Legible', D.q30Legible], ['1-800 #/24 Hour #', D.q30Hotline]], D.q30Comments),
+        Q(31, [['Lease/Access Road Fencing', D.q31Fencing], ['Human restriction', D.q31HumanRestriction], ['Livestock restriction', D.q31LivestockRestriction], ['Properly maintained', D.q31Maintained], ['Condition of Texas gate', D.q31TexasGateCondition]], D.q31Comments),
+        Q(32, [['Culverts', D.q32Culverts], ['Properly installed', D.q32ProperlyInstalled], ['Correct size', D.q32CorrectSize], ['Properly maintained/functioning', D.q32ProperlyMaintained]], D.q32Comments),
+        Q(33, [['Surface Casing Vent', D.q33SurfaceCasingVent], ['Open/Closed', D.q33OpenClosed], ['Proper above ground clearance', D.q33Clearance]], D.q33Comments),
+        Q(34, [['Wellhead Valves', D.q34WellheadValves], ['Bull-Plugs present on outlets', D.q34BullPlugs]], D.q34Comments),
+    ]) drawQ(q);
+    subTitle('Chemical Storage and Containment');
+    for (const q of [
+        Q(35, [['Chemicals Storage', D.q35ChemicalStorage], ['All chemical drums/tanks properly sealed', D.q35Sealed], ['All chemical drums/tanks have legible WHMIS label', D.q35Whmis], ['Stored according to MSDS', D.q35Msds]], D.q35Comments),
+        Q(36, [['Tanks/Secondary Containment', D.q36Tanks], ['Tanks/Containment in good repair', D.q36InGoodRepair]], D.q36Comments),
+    ]) drawQ(q);
+    subTitle('Spill Prevention, Response and Reporting');
+    for (const q of [
+        Q(37, [['Reportable spills', D.q37ReportableSpills], ['Date', D.q37SpillDate || (/^no$/i.test(str(D.q37ReportableSpills)) ? 'N/A' : '')], ['Substance released', D.q37Substance || (/^no$/i.test(str(D.q37ReportableSpills)) ? 'N/A' : '')], ['Volume released', D.q37Volume || (/^no$/i.test(str(D.q37ReportableSpills)) ? 'N/A' : '')], ['First Nations and IOGC notified', D.q37Notified || (/^no$/i.test(str(D.q37ReportableSpills)) ? 'N/A' : '')]], D.q37Comments),
+        Q(38, [['Surface staining', D.q38SurfaceStaining], ['On-site', D.q38OnSite], ['Off-site', D.q38OffSite]], D.q38Comments),
+    ]) drawQ(q);
+    subTitle('Emergency Response Plan (ERP) and Safety');
+    for (const q of [
+        Q(39, [['Emergency Response Plan (ERP)', D.q39Erp], ['ERP in place', D.q39ErpInPlace]], D.q39Comments),
+        Q(40, [['ERP exercise last conducted (for H2S sites)', D.q40ErpExercise], ['Date', D.q40Date]], D.q40Comments),
+        Q(41, [['Excavation Hazards', D.q41ExcavationHazards]], D.q41Comments),
+    ]) drawQ(q);
+
+    sectionTitle('E \u2013 OVERALL/SUMMARY ENVIRONMENTAL AUDIT');
+    for (const q of [
+        Q(42, [['IOGC Terms', E.q42IogcTerms]], E.q42Comments),
+        Q(43, [['Other Regulations', E.q43OtherRegulations]], E.q43Comments),
+        Q(44, [['Summary of lease non-compliance', '']], E.q44SummaryNonCompliance),
+        // Older files kept the whole follow-up write-up in one field: show it as the comments.
+        E.q45Comments != null
+            ? Q(45, [['Non-compliance follow-up', E.q45NonComplianceFollowUp]], E.q45Comments)
+            : Q(45, [['Non-compliance follow-up', '']], E.q45NonComplianceFollowUp),
+        Q(46, [['Overall lease compliance', E.q46OverallCompliance]], E.q46Comments),
+    ]) drawQ(q);
+
+    // Section F
+    sectionTitle('F \u2013 ENVIRONMENTAL AUDIT ATTACHMENTS');
+    const fItems = [
+        ['Copy of the IOGC Environmental Protection Terms Letter', ''],
+        ['Site Sketch and Survey', 'Ensure the sketch or map includes the wellhead, sump, access road, surface facilities, tanks, berms, knockout tanks, secondary containment, topsoil piles, low areas, areas where surface water ponds, any equipment on lease, etc. Include distance scale, North orientation arrow, topological features, water features, vegetation including weeds, surrounding residences, or other features of importance.'],
+        ['Site Photos', 'The Audit must include captioned colour photographs. The location where the photographs were taken and the direction of the photographs should be included on a map or diagram. Ensure the following photos are included: wellhead, sump, access road, surface facilities, tanks, berms, knockout tanks, topsoil piles, low areas, areas where surface water ponds, any equipment on lease, etc.'],
+        ['Follow-up Compliance Reporting', 'For leases that had non-compliance issues, include photo documentation and description of corrective actions taken.'],
+    ];
+    fItems.forEach(([title, desc], i) => {
+        font(doc, 'normal', 11);
+        const dl = desc ? doc.splitTextToSize(desc, W - 13) : [];
+        const need = 6 + Math.min(dl.length, MIN_LINES + 1) * LH + 4;
+        if (y + heads.height(y) + need > MAX_Y) y = pager.newPage();
+        y = heads.draw(y);
+        y += i === 0 ? 6 : 4;
+        font(doc, 'bold', 11); doc.text(`${i + 1}.`, L + 7, y); doc.text(title, L + 13, y);
+        y += 2;
+        if (dl.length) {
+            y += 4; font(doc, 'normal', 11);
+            dl.forEach((t, k) => {
+                const left = dl.length - k;
+                if (y > MAX_Y || (left === 2 && y + LH > MAX_Y)) y = pager.newPage() + 5;
+                doc.text(t, L + 13, y); y += LH;
+            });
+            y -= LH - 2; // same gap after a description as after a title
+        }
+        y += 3;
+    });
+
+    // ── 3. Limitations and qualifications ───────────────────────────────────
+    const limitations = 'This document is intended for the exclusive use of the company, organization, or individual for whom it has been prepared. X-Terra Environmental Services Ltd. (X-Terra) does not accept any responsibility to any third party for the use of information presented in this report, or decisions made or actions taken based on its content. Other than by the named client, copying or distribution of this report or use of or reliance on the information contained herein, in whole or in part, is not permitted without the expressed written permission of X-Terra. Nothing in this report is intended to constitute or provide a \u201clegal opinion\u201d. In conducting the environmental audit, X-Terra has exercised reasonable skill, care, and diligence to assess the information acquired during the preparation of this report. No other representations, warranties or guarantees are made concerning the accuracy or completeness of the data or conclusions contained within this report, including no assurance that this assessment has uncovered all potential liabilities associated with the identified property. This report provides an assessment of environmental site conditions at the time of the environmental audit and was based on information obtained by and/or provided to X-Terra. Activities at the property subsequent to X-Terra\u2019s assessment may have significantly altered the property\u2019s condition. There is a potential for unknown, unidentified, or unforeseen surface and subsurface environmental conditions to be different than summarized within this report. There are no assurances regarding the accuracy and completeness of this information. All information received from the client or third parties in the preparation of this report has been assumed by X-Terra to be correct. X-Terra assumes no responsibility for any deficiency or inaccuracy in information received from others. Conclusions made within this report are a professional opinion at the time of the writing of this report, not a certification of the property\u2019s environmental condition. Any liability associated with the assessment is limited to the fees paid for the assessment and the final report.';
+    font(doc, 'normal', 11);
+    const limLines = doc.splitTextToSize(limitations, W);
+    if (y + 16 + limLines.length * LH > MAX_Y) y = pager.newPage();
+    y += 8;
+    font(doc, 'bold', 12.5, TEAL); doc.text('3.  LIMITATIONS AND QUALIFICATIONS', L, y);
+    y += 9;
+    font(doc, 'normal', 11);
+    doc.text(limitations, L, y, { maxWidth: W, align: 'justify', lineHeightFactor: 1.18 });
+
+    // ── Output + Section F uploads appended ─────────────────────────────────
+    const buffer = doc.output('arraybuffer');
+    const loc = (c.legalLocation || data.location || 'iogc_audit').replace(/[^a-zA-Z0-9\-_]/g, '_').toLowerCase();
+    const filename = `${loc}_iogc_audit.pdf`;
+    const F = data.sectionF;
+    const attachments = F ? [F.termsLetter, F.siteSketch, F.sitePhotos, F.followUpReport].filter(a => a?.included && a?.fileData) : [];
+    if (attachments.length === 0) return { buffer: new Uint8Array(buffer), filename };
 
     const mainPdf = await PDFDocument.load(buffer);
     for (const att of attachments) {
         try {
-            const attBytes = Buffer.from(att.fileData, 'base64');
-            const attPdf = await PDFDocument.load(attBytes);
-            const indices = Array.from({ length: attPdf.getPageCount() }, (_, i) => i);
-            const copiedPages = await mainPdf.copyPages(attPdf, indices);
-            for (const page of copiedPages) mainPdf.addPage(page);
-        } catch (attErr) {
-            console.warn(`Failed to embed attachment "${att.fileName}":`, attErr.message);
+            const attPdf = await PDFDocument.load(Buffer.from(att.fileData, 'base64'));
+            const pages = await mainPdf.copyPages(attPdf, attPdf.getPageIndices());
+            for (const p of pages) mainPdf.addPage(p);
+        } catch (err) {
+            console.warn(`Failed to embed attachment "${att.fileName}":`, err.message);
         }
     }
     return { buffer: await mainPdf.save(), filename };

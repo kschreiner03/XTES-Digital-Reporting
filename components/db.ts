@@ -8,7 +8,7 @@ const IMAGE_STORE_NAME = 'images';
 const PROJECT_STORE_NAME = 'projects';
 const THUMBNAIL_STORE_NAME = 'thumbnails';
 
-function dataUrlToBlob(dataUrl: string): Blob {
+export function dataUrlToBlob(dataUrl: string): Blob {
     const [header, data] = dataUrl.split(',');
     const mime = header.match(/:(.*?);/)?.[1] ?? 'image/jpeg';
     const binary = atob(data);
@@ -56,7 +56,7 @@ export const retrieveImage = async (id: string): Promise<string | undefined> => 
     // Legacy: old saves stored raw base64 strings — return as-is
     if (typeof stored === 'string') return stored;
     // New: stored as Blob — create a lightweight object URL
-    return URL.createObjectURL(stored);
+    return URL.createObjectURL(stored as Blob);
 };
 
 export const revokeImageUrl = (url: string): void => {
@@ -135,6 +135,61 @@ export const getAllThumbnails = async (): Promise<Map<number, string>> => {
 export const getAllProjectKeys = async (): Promise<number[]> => {
     const db = await initDB();
     return db.getAllKeys(PROJECT_STORE_NAME);
+};
+
+/** Restores a raw image blob directly by key — used by Data Management's backup restore. */
+export const putImageBlob = async (id: string, blob: Blob): Promise<void> => {
+    const db = await initDB();
+    await db.put(IMAGE_STORE_NAME, blob, id);
+};
+
+export const getAllImagesRaw = async (): Promise<Map<string, Blob | string>> => {
+    const db = await initDB();
+    const tx = db.transaction(IMAGE_STORE_NAME, 'readonly');
+    const store = tx.objectStore(IMAGE_STORE_NAME);
+    const keys = await store.getAllKeys();
+    const values = await store.getAll();
+    const map = new Map<string, Blob | string>();
+    keys.forEach((key: string, i: number) => map.set(key, values[i]));
+    return map;
+};
+
+/**
+ * Rough per-category size/count breakdown for the Data Management tab.
+ * Sizes are estimates (Blob byte size for images, UTF-8 byte size of the
+ * serialized JSON/string for thumbnails and cached project drafts).
+ */
+export const getStorageBreakdown = async (): Promise<{
+    photosBytes: number; photoCount: number;
+    thumbnailsBytes: number; thumbnailCount: number;
+    projectsBytes: number; projectCount: number;
+}> => {
+    const db = await initDB();
+    const [images, thumbnails, projects] = await Promise.all([
+        db.getAll(IMAGE_STORE_NAME),
+        db.getAll(THUMBNAIL_STORE_NAME),
+        db.getAll(PROJECT_STORE_NAME),
+    ]);
+    const photosBytes = images.reduce((sum: number, blob: any) => sum + (typeof blob?.size === 'number' ? blob.size : new Blob([String(blob ?? '')]).size), 0);
+    const thumbnailsBytes = thumbnails.reduce((sum: number, t: any) => sum + new Blob([String(t ?? '')]).size, 0);
+    const projectsBytes = projects.reduce((sum: number, p: any) => sum + new Blob([JSON.stringify(p)]).size, 0);
+    return {
+        photosBytes, photoCount: images.length,
+        thumbnailsBytes, thumbnailCount: thumbnails.length,
+        projectsBytes, projectCount: projects.length,
+    };
+};
+
+/** Clears cached photo blobs only — Recent Projects entries stay listed but reopening them will show empty photo slots until re-saved. */
+export const clearImagesStore = async (): Promise<void> => {
+    const db = await initDB();
+    await db.clear(IMAGE_STORE_NAME);
+};
+
+/** Clears cached thumbnails only — regenerated automatically next time each project is saved. */
+export const clearThumbnailsStore = async (): Promise<void> => {
+    const db = await initDB();
+    await db.clear(THUMBNAIL_STORE_NAME);
 };
 
 export const clearDatabase = async (): Promise<void> => {

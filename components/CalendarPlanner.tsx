@@ -125,6 +125,8 @@ const fmtDayHeading = (key: string) => {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 type PanelMode = 'day' | 'add' | 'edit';
+type ViewLevel = 'days' | 'months' | 'years';
+const DECADE_SIZE = 12;
 
 interface CalendarPlannerProps { onClose: () => void; }
 
@@ -134,6 +136,7 @@ const CalendarPlanner: React.FC<CalendarPlannerProps> = ({ onClose }) => {
 
     const [viewYear,  setViewYear]  = useState(today.getFullYear());
     const [viewMonth, setViewMonth] = useState(today.getMonth());
+    const [viewLevel, setViewLevel] = useState<ViewLevel>('days');
     const [data,      setData]      = useState<PlannerData>(load);
     const [palette]                 = useState<ColorEntry[]>(loadPalette);
 
@@ -275,6 +278,25 @@ const CalendarPlanner: React.FC<CalendarPlannerProps> = ({ onClose }) => {
     // ── Navigation ──────────────────────────────────────────────────────────
     const prevMonth = () => { if(viewMonth===0){setViewMonth(11);setViewYear(v=>v-1);}else setViewMonth(m=>m-1); };
     const nextMonth = () => { if(viewMonth===11){setViewMonth(0);setViewYear(v=>v+1);}else setViewMonth(m=>m+1); };
+    const prevYear   = () => setViewYear(v => v - 1);
+    const nextYear   = () => setViewYear(v => v + 1);
+    const decadeStart = Math.floor(viewYear / DECADE_SIZE) * DECADE_SIZE;
+    const prevDecade  = () => setViewYear(v => v - DECADE_SIZE);
+    const nextDecade  = () => setViewYear(v => v + DECADE_SIZE);
+
+    const goToday = () => { setViewYear(today.getFullYear()); setViewMonth(today.getMonth()); setViewLevel('days'); setSelectedKey(todayKey); setPanelMode('day'); };
+    const pickMonth = (m: number) => { setViewMonth(m); setViewLevel('days'); };
+    const pickYear  = (y: number) => { setViewYear(y); setViewLevel('months'); };
+
+    // Which months/years have any scheduled events — powers the small dot shown while zoomed out
+    const monthsWithData = new Set<number>();
+    const yearsWithData  = new Set<number>();
+    for (const key of Object.keys(data)) {
+        if (!data[key]?.schedule?.length) continue;
+        const y = parseInt(key.slice(0, 4), 10);
+        yearsWithData.add(y);
+        if (y === viewYear) monthsWithData.add(parseInt(key.slice(5, 7), 10) - 1);
+    }
 
     const firstDay    = new Date(viewYear, viewMonth, 1).getDay();
     const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -455,23 +477,34 @@ const CalendarPlanner: React.FC<CalendarPlannerProps> = ({ onClose }) => {
 
               {/* ── Calendar ────────────────────────────────────────────── */}
               <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
-                {/* Month nav */}
+                {/* Zoom nav — click the label to zoom out: days → months → years */}
                 <div className="flex items-center justify-between px-5 py-2 border-b border-gray-100 dark:border-white/5 shrink-0">
-                    <button onClick={prevMonth} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
+                    <button onClick={viewLevel==='days'?prevMonth:viewLevel==='months'?prevYear:prevDecade} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/></svg>
                     </button>
                     <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-gray-700 dark:text-gray-200">{MONTHS[viewMonth]} {viewYear}</span>
-                        <button onClick={()=>{setViewYear(today.getFullYear());setViewMonth(today.getMonth());setSelectedKey(todayKey);setPanelMode('day');}}
+                        <button
+                            onClick={() => setViewLevel(viewLevel === 'days' ? 'months' : 'years')}
+                            disabled={viewLevel === 'years'}
+                            className="text-sm font-bold text-gray-700 dark:text-gray-200 hover:text-[#007D8C] dark:hover:text-[#007D8C] disabled:hover:text-gray-700 dark:disabled:hover:text-gray-200 transition-colors px-1.5 py-0.5 rounded-md hover:bg-[#007D8C]/8 disabled:hover:bg-transparent"
+                            title={viewLevel === 'days' ? 'Click to pick a month' : viewLevel === 'months' ? 'Click to pick a year' : undefined}
+                        >
+                            {viewLevel === 'days' && `${MONTHS[viewMonth]} ${viewYear}`}
+                            {viewLevel === 'months' && viewYear}
+                            {viewLevel === 'years' && `${decadeStart} – ${decadeStart + DECADE_SIZE - 1}`}
+                        </button>
+                        <button onClick={goToday}
                             className="text-[10px] font-semibold text-[#007D8C] border border-[#007D8C]/30 hover:bg-[#007D8C]/10 px-2 py-0.5 rounded-md transition-colors">
                             Today
                         </button>
                     </div>
-                    <button onClick={nextMonth} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
+                    <button onClick={viewLevel==='days'?nextMonth:viewLevel==='months'?nextYear:nextDecade} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/></svg>
                     </button>
                 </div>
 
+                {viewLevel === 'days' && (
+                <>
                 {/* DOW headers */}
                 <div className="grid grid-cols-7 px-3 pt-2 pb-1 shrink-0">
                     {DOW.map(d=><div key={d} className="text-center text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-widest">{d}</div>)}
@@ -556,6 +589,64 @@ const CalendarPlanner: React.FC<CalendarPlannerProps> = ({ onClose }) => {
                         </div>
                     ))}
                 </div>
+                </>
+                )}
+
+                {viewLevel === 'months' && (
+                    /* ── Month picker (zoomed out one level) ── */
+                    <div className="flex-1 p-5 overflow-auto">
+                        <div className="grid grid-cols-3 gap-3 h-full">
+                            {MONTHS.map((m, i) => {
+                                const isCurrentMonth = i === today.getMonth() && viewYear === today.getFullYear();
+                                const isViewedMonth = i === viewMonth;
+                                return (
+                                    <button key={m} onClick={() => pickMonth(i)}
+                                        className={`relative flex flex-col items-center justify-center rounded-xl border transition-all py-6 ${
+                                            isViewedMonth
+                                                ? 'bg-[#007D8C] border-[#007D8C] text-white'
+                                                : isCurrentMonth
+                                                ? 'border-[#007D8C]/40 text-[#007D8C] hover:bg-[#007D8C]/10'
+                                                : 'border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-white/5 hover:border-gray-300 dark:hover:border-white/20'
+                                        }`}
+                                    >
+                                        <span className="text-sm font-semibold">{m}</span>
+                                        {monthsWithData.has(i) && (
+                                            <span className={`absolute bottom-2.5 w-1.5 h-1.5 rounded-full ${isViewedMonth ? 'bg-white' : 'bg-[#007D8C]'}`}/>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
+                {viewLevel === 'years' && (
+                    /* ── Year picker (zoomed out two levels) ── */
+                    <div className="flex-1 p-5 overflow-auto">
+                        <div className="grid grid-cols-3 gap-3 h-full">
+                            {Array.from({ length: DECADE_SIZE }, (_, i) => decadeStart + i).map(y => {
+                                const isCurrentYear = y === today.getFullYear();
+                                const isViewedYear = y === viewYear;
+                                return (
+                                    <button key={y} onClick={() => pickYear(y)}
+                                        className={`relative flex flex-col items-center justify-center rounded-xl border transition-all py-6 ${
+                                            isViewedYear
+                                                ? 'bg-[#007D8C] border-[#007D8C] text-white'
+                                                : isCurrentYear
+                                                ? 'border-[#007D8C]/40 text-[#007D8C] hover:bg-[#007D8C]/10'
+                                                : 'border-gray-200 dark:border-white/10 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-white/5 hover:border-gray-300 dark:hover:border-white/20'
+                                        }`}
+                                    >
+                                        <span className="text-sm font-semibold">{y}</span>
+                                        {yearsWithData.has(y) && (
+                                            <span className={`absolute bottom-2.5 w-1.5 h-1.5 rounded-full ${isViewedYear ? 'bg-white' : 'bg-[#007D8C]'}`}/>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
               </div>
 
               {/* ── Right Panel ──────────────────────────────────────────── */}

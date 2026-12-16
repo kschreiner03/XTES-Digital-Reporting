@@ -1,5 +1,6 @@
 const fs = require('fs');
 const isNisis = process.env.NISIS_BUILD === 'true';
+const isBeta = process.env.BETA_BUILD === 'true'; // npm run package:beta — portable test build
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
 const hasIogcBundle = fs.existsSync('IogcPdfGeneratorNode.bundle.js');
@@ -12,9 +13,9 @@ const ICON_BASE = 'assets/icon';
 module.exports = {
   packagerConfig: {
     asar: true,
-    name: isNisis ? 'NISIS Digital Reporting' : 'X-TES Digital Reporting',
+    name: isNisis ? 'NISIS Digital Reporting' : isBeta ? 'X-TES Digital Reporting (BETA)' : 'X-TES Digital Reporting',
     icon: ICON_BASE,
-    executableName: isNisis ? 'NISIS Digital Reporting' : 'X-TES Digital Reporting',
+    executableName: isNisis ? 'NISIS Digital Reporting' : isBeta ? 'X-TES Digital Reporting (BETA)' : 'X-TES Digital Reporting',
     extraResource: [
       'assets',
       ...(hasIogcBundle ? ['IogcPdfGeneratorNode.bundle.js'] : []),

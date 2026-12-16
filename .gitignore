@@ -47,3 +47,6 @@ media-key.ps1
 *.p12
 *.pfx
 *.pem
+
+# Local flag comparison reports (contain report text)
+flags-compare-report/

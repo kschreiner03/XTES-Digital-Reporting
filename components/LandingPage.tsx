@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { StandardDfrIcon, CameraIcon, SaskPowerIcon, SearchIcon, FolderOpenIcon, EllipsisVerticalIcon, DocumentDuplicateIcon, ClipboardDocumentListIcon } from './icons';
+import { StandardDfrIcon, CameraIcon, SaskPowerIcon, SearchIcon, FolderOpenIcon, EllipsisVerticalIcon, ClipboardDocumentListIcon } from './icons';
 import ConfirmModal from './ConfirmModal';
 import { AppType } from '../App';
 import { deleteImage, deleteProject, deleteThumbnail, retrieveProject, getAllProjectKeys } from './db';
@@ -101,7 +101,7 @@ const getReportTypeName = (type: AppType): string => {
         case 'dfrSaskpower':
             return 'Sask Power Daily Field Report';
         case 'combinedLog':
-            return 'Combine Logs';
+            return 'Photographic Log';
         case 'iogcLeaseAudit':
             return 'IOGC Lease Audit';
         default:
@@ -144,7 +144,7 @@ const LandingPage: React.FC<LandingPageProps> = ({ onSelectApp, onOpenProject, s
     const bgPosition = 'center 85%';
     const [recentCollapsed, setRecentCollapsed] = useState(true);
     const menuRef = useRef<HTMLDivElement>(null);
-    const [menuPosition, setMenuPosition] = useState<{ top: number; right: number } | null>(null);
+    const [menuPosition, setMenuPosition] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
     const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'));
     const [displayScale, setDisplayScale] = useState<number>(() => getEffectiveScale(localStorage.getItem(DISPLAY_SCALE_KEY)));
 
@@ -246,7 +246,17 @@ const LandingPage: React.FC<LandingPageProps> = ({ onSelectApp, onOpenProject, s
             setMenuPosition(null);
         } else {
             const rect = e.currentTarget.getBoundingClientRect();
-            setMenuPosition({ top: rect.bottom + 4, right: window.innerWidth - rect.right });
+            const right = window.innerWidth - rect.right;
+            // Menu is ~3 items + 2 dividers tall; flip above the button when
+            // there isn't enough room below so it never gets clipped by the
+            // viewport edge for projects near the bottom of the list.
+            const estimatedMenuHeight = 150;
+            const spaceBelow = window.innerHeight - rect.bottom;
+            if (spaceBelow < estimatedMenuHeight) {
+                setMenuPosition({ bottom: window.innerHeight - rect.top + 4, right });
+            } else {
+                setMenuPosition({ top: rect.bottom + 4, right });
+            }
             setOpenMenuTimestamp(timestamp);
         }
     };
@@ -425,23 +435,13 @@ const LandingPage: React.FC<LandingPageProps> = ({ onSelectApp, onOpenProject, s
                         </div>
                         <div className="h-full">
                             <AppSelectionCard
-                                title="Combine Logs"
-                                description="Merge photos from multiple reports."
-                                icon={<DocumentDuplicateIcon className="h-7 w-7" />}
-                                onClick={() => onSelectApp('combinedLog')}
-                                isDark={isDark}
-                            />
-                        </div>
-                        {/* IOGC Lease Audit hidden until ready for release */}
-                        {false && <div className="h-full">
-                            <AppSelectionCard
                                 title="IOGC Lease Audit"
                                 description="Surface lease audit reports for IOGC."
                                 icon={<ClipboardDocumentListIcon className="h-7 w-7" />}
                                 onClick={() => onSelectApp('iogcLeaseAudit')}
                                 isDark={isDark}
                             />
-                        </div>}
+                        </div>
                     </div>
 
                     {/* Recent Projects - collapsible section */}
@@ -557,7 +557,7 @@ const LandingPage: React.FC<LandingPageProps> = ({ onSelectApp, onOpenProject, s
                     <div
                         ref={menuRef}
                         className="fixed z-[200] w-52 bg-white dark:bg-[#2b2b2b] border border-gray-200 dark:border-[#3d3d3d] rounded-xl shadow-xl overflow-hidden"
-                        style={{ top: menuPosition.top, right: menuPosition.right }}
+                        style={{ top: menuPosition.top, bottom: menuPosition.bottom, right: menuPosition.right }}
                     >
                         <div role="menu" aria-orientation="vertical">
                             <button

@@ -74,7 +74,7 @@ const getReportTypeName = (type: AppType) => {
         case 'photoLog': return 'Photo Log';
         case 'dfrStandard': return 'Daily Field Report';
         case 'dfrSaskpower': return 'SaskPower DFR';
-        case 'combinedLog': return 'Combined Log';
+        case 'combinedLog': return 'Photo Log';
         case 'iogcLeaseAudit': return 'IOGC Lease Audit';
         default: return 'Report';
     }
@@ -91,7 +91,7 @@ const TYPE_COLOR: Record<AppType, string> = {
     photoLog:    'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
     dfrStandard: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300',
     dfrSaskpower:'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300',
-    combinedLog: 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300',
+    combinedLog: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
     iogcLeaseAudit: 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-300',
 };
 
