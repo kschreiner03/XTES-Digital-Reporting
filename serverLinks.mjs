@@ -483,6 +483,7 @@ export async function linkStatus(filePath) {
   return {
     linked: true, serverPath: link.serverPath, localPath: link.localPath, lastUploadAt: link.lastUploadAt,
     reachable: !!state.reachable, exists: state.exists !== false, serverChanged: !!state.changed, localChanged,
+    localExists: fs.existsSync(link.localPath),
   };
 }
 

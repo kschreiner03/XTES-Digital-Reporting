@@ -111,15 +111,17 @@ export const askServerMissing = (serverPath: string) => askChoice<'relocate' | '
         { id: 'relocate', label: 'Choose new server location…', kind: 'primary' },
     ],
 );
-export const askNameTaken = (name: string) => askChoice<'keepBoth' | 'replace' | 'cancel'>(
+export const askNameTaken = (name: string, sameReport: boolean) => askChoice<'keepBoth' | 'replace' | 'cancel'>(
     'A file with this name is already there',
-    <><span className="font-medium">{name}</span> already exists in that server folder.</>,
-    [
-        { id: 'cancel', label: 'Cancel' },
-        { id: 'replace', label: 'Replace it', kind: 'danger' },
-        { id: 'keepBoth', label: 'Keep both', kind: 'primary' },
-    ],
-    '“Keep both” saves yours as “… (2)”. Only replace it if it’s an older copy of this same report.',
+    sameReport
+        ? <><span className="font-medium">{name}</span> in that server folder is an older copy of this same report (same project and date).</>
+        : <><span className="font-medium">{name}</span> in that server folder is a <span className="font-medium">different report</span> (or couldn’t be read), so it won’t be replaced.</>,
+    sameReport
+        ? [{ id: 'cancel', label: 'Cancel' }, { id: 'replace', label: 'Replace it', kind: 'danger' }, { id: 'keepBoth', label: 'Keep both', kind: 'primary' }]
+        : [{ id: 'cancel', label: 'Cancel' }, { id: 'keepBoth', label: 'Keep both', kind: 'primary' }],
+    sameReport
+        ? '“Replace” keeps the older copy in version history first. “Keep both” saves yours as “… (2)”.'
+        : '“Keep both” saves yours as “… (2)”.',
 );
 export const askServerNewer = (serverPath: string) => askChoice<'open' | 'keep'>(
     'The server has a newer version',

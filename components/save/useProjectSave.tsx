@@ -28,6 +28,10 @@ import { rememberFilePath } from '../projectFilePath';
 import { saveStatus } from './saveStatus';
 import { askPendingCopy, openProjectData, askServerChanged, askServerMissing, askNameTaken, askServerNewer, askChoice, askVersion } from './saveDialogs';
 import { toastWithAction } from '../Toast';
+import { validateReport, reportIdentity } from './validateReport';
+
+/** Thrown when a report fails the pre-save check: nothing is written and nothing is retried. */
+const invalid = (reason: string) => Object.assign(new Error(`Not saved: ${reason}`), { code: 'EINVALID' });
 
 const SERVER_FOLDERS_KEY = 'xtec_server_folders'; // project key -> last server folder used
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
@@ -155,6 +159,30 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 serverPathRef.current = link.serverPath;
                 saveStatus.update(id, { serverPath: link.serverPath });
                 const waiting = await api?.pendingRead?.(link.serverPath);
+                // The copy on this PC is gone: never assume what's open (or the server) is the latest.
+                const st0 = !initialData?.recovered ? await api?.linkStatus?.(path) : null;
+                if (st0 && st0.localExists === false) {
+                    const snaps = ((await api?.recoveryList?.()) || []).filter((m: any) => m.filePath && path && m.filePath.toLowerCase() === path.toLowerCase());
+                    const newest = [
+                        waiting ? { what: 'waiting to upload', at: waiting.meta.savedAt, load: async () => waiting.payload } : null,
+                        snaps[0] ? { what: 'unsaved changes kept by AutoRecover', at: snaps[0].savedAt, load: async () => (await api.recoveryRead(snaps[0].key))?.payload } : null,
+                    ].filter(Boolean).sort((a: any, b: any) => b.at - a.at)[0] as { what: string; at: number; load: () => Promise<string | undefined> } | undefined;
+                    if (newest) {
+                        const c = await askChoice<'open' | 'keep'>('The copy on this PC is missing',
+                            <>This report’s file on this PC was deleted or moved. A newer version is kept on this PC ({newest.what}, {new Date(newest.at).toLocaleString()}). Open it? Saving then recreates the local copy and updates the server.</>,
+                            [{ id: 'keep', label: 'Keep what’s open' }, { id: 'open', label: 'Open newer version', kind: 'primary' }]);
+                        if (c === 'open') { const payload = await newest.load(); if (payload) { openProjectData({ payload, path, appType: optsRef.current.appType }); return; } }
+                    } else if (st0.reachable && st0.exists) {
+                        const c = await askChoice<'server' | 'keep'>('The copy on this PC is missing',
+                            <>This report’s file on this PC was deleted or moved, and nothing newer is waiting on this PC. Restore it from the server copy?</>,
+                            [{ id: 'keep', label: 'Keep what’s open' }, { id: 'server', label: 'Restore from server', kind: 'primary' }]);
+                        if (c === 'server') {
+                            const r = await api.linkAdopt(path, null);
+                            if (r?.success && r.data) { openProjectData({ payload: r.data, path: r.localPath ?? path, appType: optsRef.current.appType, recovered: false }); return; }
+                            toast(r?.error || 'The server copy can’t be read right now.', 'error');
+                        }
+                    }
+                }
                 if (waiting) {
                     heldRef.current = true; heldKeyRef.current = link.serverPath;
                     setServerSyncStatus('pending');
@@ -307,6 +335,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
             }
 
             payload = await o.buildFile(s);
+            { const bad = validateReport(o.appType, payload); if (bad) throw invalid(bad); }
             const api = (window as any).electronAPI;
             if (!api?.saveProject) throw new Error('Save is unavailable — please restart the app.');
             saveStatus.started(id); started = true;
@@ -407,6 +436,11 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
             console.error('Save failed:', e);
             const message = e instanceof Error ? e.message : 'Please try again.';
             const api = (window as any).electronAPI;
+            if ((e as any)?.code === 'EINVALID') {
+                // Broken report data: don't write it and don't keep retrying; the editor still has the work.
+                saveStatus.failed(id, { error: `${message} Your changes are still open here.`, retry: () => { manualSaveRef.current = true; performSave().finally(() => { manualSaveRef.current = false; }); }, nextRetryAt: null, alert: true });
+                return;
+            }
             // Couldn't write the report's file (offline / server down): keep this save on the PC.
             const held = writingTo && payload != null && api?.pendingSave
                 ? await api.pendingSave(writingTo, { appType: o.appType, label: o.label, title: o.title(s), filePath: writingTo }, payload).catch(() => null)
@@ -476,6 +510,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
         const id = docIdRef.current;
         try {
             const payload = await o.buildFile(s);
+            { const bad = validateReport(o.appType, payload); if (bad) { toast(`Not saved: ${bad}`, 'error'); return; } }
             const name = (o.saveAsFileName ?? o.fileName)(s);
             const api = (window as any).electronAPI;
             if (!api?.saveProject) {
@@ -669,11 +704,16 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
         if (!target) return;
         const id = docIdRef.current;
         const payload = await o.buildFile(s);
+        { const bad = validateReport(o.appType, payload); if (bad) { toast(`Not moved: ${bad}`, 'error'); return; } }
         saveStatus.started(id);
         const call = (mode?: 'replace' | 'keepBoth') => relocate ? api.linkRelink(localPath, target, payload) : api.moveToServer(localPath, target, payload, mode);
         let r = await call();
         if (r?.exists) {
-            const c = await askNameTaken(baseName(target));
+            // Offer Replace only when the file there is an older copy of this same report.
+            const there = await api.readFile?.(target).catch(() => null);
+            const mine = reportIdentity(payload);
+            const same = !!(there?.success && there.data && mine && reportIdentity(there.data) === mine);
+            const c = await askNameTaken(baseName(target), same);
             if (c === 'cancel') { saveStatus.cancelled(id); return; }
             r = await call(c);
         }
@@ -704,6 +744,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
         if (await api.isNetworkPath?.(target)) { toast('Pick a folder on this computer (not the server) for the offline copy.', 'error'); return; }
         const o = optsRef.current;
         const payload = await o.buildFile(o.getSnapshot());
+        { const bad = validateReport(o.appType, payload); if (bad) { toast(`Not copied: ${bad}`, 'error'); return; } }
         const r = await api.linkLocalCopy(serverPath, target, payload);
         if (!r?.success) { toast(r?.error || 'Couldn’t make the copy on this PC.', 'error'); return; }
         savedFilePathRef.current = r.localPath;

@@ -17,7 +17,7 @@ export interface StoredCopyMeta extends RecoveryMeta {
 
 /** A local copy linked to its server file (Move to server). */
 export interface ServerLink { localPath: string; serverPath: string; serverSha?: string; lastUploadAt?: number }
-export interface LinkStatus { linked: boolean; serverPath?: string; localPath?: string; lastUploadAt?: number; reachable?: boolean; exists?: boolean; serverChanged?: boolean; localChanged?: boolean }
+export interface LinkStatus { linked: boolean; serverPath?: string; localPath?: string; lastUploadAt?: number; reachable?: boolean; exists?: boolean; serverChanged?: boolean; localChanged?: boolean; localExists?: boolean }
 export interface LinkedSaveResult {
     linked: boolean;
     local?: { success: boolean; error?: string; verified?: boolean };

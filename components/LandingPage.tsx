@@ -8,6 +8,7 @@ import SafeImage, { getAssetUrl } from './SafeImage';
 import WhatsNewModal from './WhatsNewModal';
 import CalendarPlanner from './CalendarPlanner';
 import { safeSet } from './safeStorage';
+import { useServerBadges, ServerBadge } from './save/ServerBadge';
 
 // Photo contest credits — only contest-winning photos get credit overlays
 const PHOTO_CREDITS: Record<string, { photographer: string; caption: string }> = {
@@ -328,6 +329,7 @@ const LandingPage: React.FC<LandingPageProps> = ({ onSelectApp, onOpenProject, s
     };
 
     const projectsToShow = filteredProjects;
+    const badgeFor = useServerBadges(projectsToShow.map(p => p.timestamp));
 
 
     return (
@@ -506,6 +508,7 @@ const LandingPage: React.FC<LandingPageProps> = ({ onSelectApp, onOpenProject, s
                                                     </p>
                                                     <div className="mt-0.5 text-xs text-gray-400 dark:text-gray-500 flex flex-wrap items-center gap-x-1.5">
                                                         <span className="font-medium text-[#007D8C] bg-teal-50 dark:bg-[#073d44] px-1.5 py-0.5 rounded-md text-[11px]">{getReportTypeName(project.type)}</span>
+                                                        <ServerBadge where={badgeFor(project.timestamp)} />
                                                         <span className="text-gray-300 dark:text-gray-600 hidden sm:inline">&middot;</span>
                                                         <span className="hidden sm:inline">#{project.projectNumber || 'N/A'}</span>
                                                         <span className="text-gray-300 dark:text-gray-600 hidden sm:inline">&middot;</span>
