@@ -75,6 +75,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("open-settings", () => callback());
   },
 
+  /** Error log + problem reports. */
+  logError: (where, e) => ipcRenderer.send("log-error", where, e),
+  createProblemReport: (note, info) => ipcRenderer.invoke("create-problem-report", note, info),
+  onOpenProblemReport: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("open-problem-report", handler);
+    return () => ipcRenderer.removeListener("open-problem-report", handler);
+  },
+
   onDownloadPhotos: (callback) => {
     ipcRenderer.on("download-photos", () => callback());
   },

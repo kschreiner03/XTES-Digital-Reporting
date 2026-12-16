@@ -51,6 +51,7 @@ import * as recovery from './recoveryStore.mjs'; // AutoRecover + saves waiting 
 import * as serverLinks from './serverLinks.mjs'; // Move to server: local copy ↔ server file
 import * as fileLock from './fileLock.mjs';       // "Open on another laptop" lock (IOGC) + server write lock
 import * as versions from './versions.mjs';       // version history
+import * as errorLog from './errorLog.mjs';       // logs/errors.log + problem reports
 import { startCatchUp, catchUpNow, logId } from './catchUp.mjs'; // finishes saves waiting for the server
 
 /** Save log (logs/save-log.txt): what was saved where, and any retries — for problem reports. */
@@ -317,6 +318,10 @@ const menuTemplate = [
         click: createHelpWindow,
       },
       {
+        label: 'Create Problem Report…',
+        click: () => { if (mainWindow) mainWindow.webContents.send('open-problem-report'); },
+      },
+      {
         label: 'Report Issues',
         click: async () => {
           try {
@@ -381,6 +386,7 @@ function createWindow() {
   };
   mainWindow.webContents.on('render-process-gone', async (_event, details) => {
     logCrash('render-process-gone', details);
+    errorLog.logError('window crashed', new Error(`reason=${details.reason} exitCode=${details.exitCode}`));
     if (details.reason === 'clean-exit') return;
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: 'error',
@@ -745,6 +751,22 @@ app.whenReady().then(() => {
   ipcMain.handle('pending-clear', guarded((targetPath) => recovery.clearPending(targetPath)));
   ipcMain.handle('pending-list', guarded(() => recovery.listPending()));
   ipcMain.handle('pending-read', guarded((targetPath) => recovery.readPending(targetPath)));
+
+  // Error log: every unexpected error, from both processes (see errorLog.mjs).
+  errorLog.initErrorLog(app.getPath('userData'), app.getVersion());
+  process.on('uncaughtException', (err) => { console.error('Uncaught exception:', err); errorLog.logError('main', err); });
+  process.on('unhandledRejection', (reason) => { console.error('Unhandled rejection:', reason); errorLog.logError('main (promise)', reason instanceof Error ? reason : new Error(String(reason))); });
+  ipcMain.on('log-error', (_e, where, e) => {
+    if (!e || typeof e !== 'object') return;
+    errorLog.logError(`window: ${String(where || 'error').slice(0, 40)}`, { message: e.message, stack: e.stack }, { screen: e.screen, source: e.source });
+  });
+  ipcMain.handle('create-problem-report', async (_e, note, info) => {
+    try {
+      const file = await errorLog.createProblemReport(note, info, app.getPath('desktop'));
+      shell.showItemInFolder(file);
+      return { success: true, path: file };
+    } catch (err) { errorLog.logError('problem report', err); return { success: false, error: err.message }; }
+  });
 
   // Move to server (see serverLinks.mjs).
   serverLinks.initServerLinks(app.getPath('userData'));

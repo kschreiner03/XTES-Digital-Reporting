@@ -24,6 +24,7 @@ import { DayGuardDialogs } from './components/dayGuard';
 import { SaveStatusBar, SaveAlert, SaveStatusSpacer } from './components/save/saveStatus';
 import { SaveDialogs, type OpenProjectDataDetail } from './components/save/saveDialogs';
 import WaitingUploads from './components/save/WaitingUploads';
+import ProblemReport from './components/ProblemReport';
 
 perfMark('app-module-loaded');
 
@@ -290,6 +291,7 @@ const App: React.FC = () => {
             <ReplaceWorkspaceDialog />
             <DayGuardDialogs />
             <SaveDialogs />
+            <ProblemReport screen={selectedApp ?? 'home'} />
             {!projectToOpen?.autoPdfExport && <WaitingUploads />}
             {selectedApp && !projectToOpen?.autoPdfExport && <><SaveStatusBar /><SaveAlert /></>}
             {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}

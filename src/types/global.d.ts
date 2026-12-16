@@ -36,6 +36,9 @@ export interface IElectronAPI {
     loadProjectFile?: (fileType: 'plog' | 'dfr' | 'spdfr' | 'clog' | 'iogc') => Promise<{ data: string; path: string } | null>;
     /** Overwrite a linked file in place (safe atomic write in the main process). */
     isNetworkPath?: (filePath: string) => Promise<boolean>;
+    logError?: (where: string, e: { message: string; stack?: string; screen?: string; source?: string }) => void;
+    createProblemReport?: (note: string, info: Record<string, string>) => Promise<{ success: boolean; path?: string; error?: string }>;
+    onOpenProblemReport?: (cb: () => void) => () => void;
     recoverySave?: (id: string, meta: RecoveryMeta, payload: string) => Promise<{ success: boolean; error?: string } | null>;
     recoveryClear?: (id: string) => Promise<unknown>;
     recoveryList?: () => Promise<StoredCopyMeta[] | null>;
