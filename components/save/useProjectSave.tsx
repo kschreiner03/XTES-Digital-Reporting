@@ -12,7 +12,7 @@
  *    Save asks whether to save a new file or update the original (dayGuard);
  *  - progress and results go to the shared status bar / alert (saveStatus);
  *  - if a save to the report's file can't reach it (offline), the save is kept on
- *    this PC (PendingSaves) and the status bar says so; it's retried every 30 s;
+ *    this computer (PendingSaves) and the status bar says so; it's retried every 30 s;
  *  - AutoRecover: while there are unsaved changes, a copy is kept every minute so a
  *    crash or power loss doesn't lose them (offered back at the next start).
  *
@@ -136,7 +136,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
     if (!docIdRef.current) docIdRef.current = nextDocId++;
     const recoveryIdRef = useRef('');
     if (!recoveryIdRef.current) recoveryIdRef.current = `${opts.appType}-${Date.now()}-${docIdRef.current}`;
-    /** The last save is waiting on this PC for the server. */
+    /** The last save is waiting on this computer for the server. */
     const heldRef = useRef(false);
     /** Key the waiting save is stored under (the server file it's for). */
     const heldKeyRef = useRef<string | null>(null);
@@ -159,7 +159,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 serverPathRef.current = link.serverPath;
                 saveStatus.update(id, { serverPath: link.serverPath });
                 const waiting = await api?.pendingRead?.(link.serverPath);
-                // The copy on this PC is gone: never assume what's open (or the server) is the latest.
+                // The copy on this computer is gone: never assume what's open (or the server) is the latest.
                 const st0 = !initialData?.recovered ? await api?.linkStatus?.(path) : null;
                 if (st0 && st0.localExists === false) {
                     const snaps = ((await api?.recoveryList?.()) || []).filter((m: any) => m.filePath && path && m.filePath.toLowerCase() === path.toLowerCase());
@@ -168,13 +168,13 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                         snaps[0] ? { what: 'unsaved changes kept by AutoRecover', at: snaps[0].savedAt, load: async () => (await api.recoveryRead(snaps[0].key))?.payload } : null,
                     ].filter(Boolean).sort((a: any, b: any) => b.at - a.at)[0] as { what: string; at: number; load: () => Promise<string | undefined> } | undefined;
                     if (newest) {
-                        const c = await askChoice<'open' | 'keep'>('The copy on this PC is missing',
-                            <>This report’s file on this PC was deleted or moved. A newer version is kept on this PC ({newest.what}, {new Date(newest.at).toLocaleString()}). Open it? Saving then recreates the local copy and updates the server.</>,
+                        const c = await askChoice<'open' | 'keep'>('The copy on this computer is missing',
+                            <>This report’s file on this computer was deleted or moved. A newer version is kept on this computer ({newest.what}, {new Date(newest.at).toLocaleString()}). Open it? Saving then recreates the local copy and updates the server.</>,
                             [{ id: 'keep', label: 'Keep what’s open' }, { id: 'open', label: 'Open newer version', kind: 'primary' }]);
                         if (c === 'open') { const payload = await newest.load(); if (payload) { openProjectData({ payload, path, appType: optsRef.current.appType }); return; } }
                     } else if (st0.reachable && st0.exists) {
-                        const c = await askChoice<'server' | 'keep'>('The copy on this PC is missing',
-                            <>This report’s file on this PC was deleted or moved, and nothing newer is waiting on this PC. Restore it from the server copy?</>,
+                        const c = await askChoice<'server' | 'keep'>('The copy on this computer is missing',
+                            <>This report’s file on this computer was deleted or moved, and nothing newer is waiting on this computer. Restore it from the server copy?</>,
                             [{ id: 'keep', label: 'Keep what’s open' }, { id: 'server', label: 'Restore from server', kind: 'primary' }]);
                         if (c === 'server') {
                             const r = await api.linkAdopt(path, null);
@@ -208,7 +208,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
             const moved = path ? await api?.linkFindMoved?.(path) : null;
             if (moved) {
                 const c = await askChoice<'yes' | 'no'>('Reconnect to the server copy?',
-                    <>This file looks like the local copy of <span className="font-medium break-all">{moved.serverPath}</span>, renamed or moved on this PC. Keep saving it to the server too?</>,
+                    <>This file looks like the local copy of <span className="font-medium break-all">{moved.serverPath}</span>, renamed or moved on this computer. Keep saving it to the server too?</>,
                     [{ id: 'no', label: 'No, keep it separate' }, { id: 'yes', label: 'Reconnect', kind: 'primary' }]);
                 if (c === 'yes') {
                     const r = await api.linkReconnect(moved.localPath, path);
@@ -216,10 +216,10 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 }
                 return;
             }
-            // A newer copy of this file saved on this PC while offline?
+            // A newer copy of this file saved on this computer while offline?
             const pending = path && !initialData?.recovered ? await api?.pendingRead?.(path) : null;
             if (pending && pending.meta.status === 'conflict') {
-                // Someone else saved the server file while this PC's save was waiting.
+                // Someone else saved the server file while this computer's save was waiting.
                 const choice = await askServerChanged(path!);
                 if (choice === 'mine') {
                     const r = await api.writeToFile(pending.payload, path, true);
@@ -346,7 +346,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 const force = forceServerRef.current;
                 forceServerRef.current = false;
                 const r = await api.linkedSave(filePath, payload, force, { appType: o.appType, label: o.label, title: o.title(s), filePath });
-                if (!r?.local?.success) throw new Error(r?.local?.error || 'Could not save the local copy on this PC.');
+                if (!r?.local?.success) throw new Error(r?.local?.error || 'Could not save the local copy on this computer.');
                 serverPathRef.current = r.serverPath ?? link.serverPath;
                 await recordRecent(s, filePath);
                 const d = o.getDate ? (date ?? null) : undefined;
@@ -360,13 +360,13 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 markLocalSaved(genAtStart, d);
                 const serverPath = serverPathRef.current!;
                 if (r.server === 'unreachable') {
-                    // Already recorded on this PC by the save itself; it uploads when the server can be reached.
+                    // Already recorded on this computer by the save itself; it uploads when the server can be reached.
                     heldRef.current = true; heldKeyRef.current = serverPath;
-                    if ((r as any).paused && manual) toast('Saving to the server is paused (Settings). Your save is on this PC and will upload when it’s turned back on.', 'info');
+                    if ((r as any).paused && manual) toast('Saving to the server is paused (Settings). Your save is on this computer and will upload when it’s turned back on.', 'info');
                     pendingSyncRef.current = true;
                     syncFailureCountRef.current += 1;
                     saveStatus.held(id, { retry: () => manualSaveRef2.current(), nextRetryAt: Date.now() + RETRY_MS });
-                    if (manual) toast('Saved on this PC — it will be saved to the server when it can be reached.', 'info');
+                    if (manual) toast('Saved on this computer — it will be saved to the server when it can be reached.', 'info');
                 } else if (r.server === 'conflict') {
                     pendingSyncRef.current = false;
                     showConflictRef.current(manual);
@@ -396,7 +396,9 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 forceServerRef.current = false;
                 result = await api.writeToFile(payload, filePath, force);
                 if (!result?.success && (result as any)?.code === 'ECONFLICT') {
-                    // Someone else saved this file since it was opened: keep this version safe on the PC and ask.
+                    // Someone else saved this file since it was opened (or there's no record of which
+                    // version was opened): keep this version safe on the PC and ask.
+                    unknownBaseRef.current = !!(result as any)?.unknownBase;
                     await api.pendingSave?.(filePath, { appType: o.appType, label: o.label, title: o.title(s), filePath }, payload).catch(() => null);
                     heldRef.current = true; heldKeyRef.current = filePath;
                     await recordRecent(s, filePath);
@@ -446,13 +448,13 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                 ? await api.pendingSave(writingTo, { appType: o.appType, label: o.label, title: o.title(s), filePath: writingTo }, payload).catch(() => null)
                 : null;
             // Permission, full disk, unsafe folder: retrying won't help until something changes — say why.
-            const needsAction = ['ENOCREATE', 'EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'EVERIFY'].includes((e as any)?.code);
+            const needsAction = ['ENOCREATE', 'EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'EVERIFY', 'EPROTOCOL'].includes((e as any)?.code);
             if (held?.success && needsAction) {
                 heldRef.current = true; heldKeyRef.current = writingTo;
                 pendingSyncRef.current = false;
                 if (editGenRef.current === genAtStart) { setIsDirty(false); isDirtyRef.current = false; }
                 saveStatus.failed(id, {
-                    error: `${message} Your changes are kept on this PC.`,
+                    error: `${message} Your changes are kept on this computer.`,
                     retry: () => { manualSaveRef.current = true; performSave().finally(() => { manualSaveRef.current = false; }); },
                     nextRetryAt: null, alert: true,
                 });
@@ -468,7 +470,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
                     retry: () => { manualSaveRef.current = true; performSave().finally(() => { manualSaveRef.current = false; }); },
                     nextRetryAt: Date.now() + RETRY_MS,
                 });
-                if (manual) toast('Saved on this PC — it will be saved to the server when it can be reached.', 'info');
+                if (manual) toast('Saved on this computer — it will be saved to the server when it can be reached.', 'info');
             } else if (savedFilePathRef.current) {
                 // Linked file: keep the changes, retry every 30 s, remember it across restarts.
                 pendingSyncRef.current = true;
@@ -541,7 +543,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
             await recordRecent(s, result.path);
             markSaved(genAtStart, o.getDate ? (o.getDate(s) ?? null) : undefined);
             saveStatus.succeeded(id, { path: result.path, network: result.network, verified: result.verified });
-            if (result.network) toastWithAction('Saved to the server. Keep a copy on this PC for offline work?', 'Keep a copy', () => { keepLocalCopyRef.current(); });
+            if (result.network) toastWithAction('Saved to the server. Keep a copy on this computer for offline work?', 'Keep a copy', () => { keepLocalCopyRef.current(); });
             else toast('Saved ✓');
         } catch (e) {
             console.error('Save As failed:', e);
@@ -568,15 +570,17 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
     const resolveConflict = async () => {
         const path = savedFilePathRef.current, serverPath = serverPathRef.current || path;
         if (!path || !serverPath) return;
-        const choice = await askServerChanged(serverPath);
+        const choice = await askServerChanged(serverPath, unknownBaseRef.current);
+        unknownBaseRef.current = false;
         if (choice === 'mine') { forceServerRef.current = true; isDirtyRef.current = true; await manualSave(); }
         else if (choice === 'theirs') {
             const o = optsRef.current;
             const mine = await o.buildFile(o.getSnapshot());
             const r = await (window as any).electronAPI?.linkAdopt?.(path, mine);
             if (r?.success && r.data) {
-                if (r.mineKeptAs) toast(`Your version was kept on this PC as ${baseName(r.mineKeptAs)}.`, 'info');
+                if (r.mineKeptAs) toast(`Your version was kept on this computer as ${baseName(r.mineKeptAs)}.`, 'info');
                 isDirtyRef.current = false; setIsDirty(false);
+                clearPendingSave(path); // the waiting copy was withdrawn with this choice (serverLinks.retireWaiting)
                 openProjectData({ payload: r.data, path: r.localPath ?? path, appType: o.appType, recovered: false });
             } else toast(r?.error || 'The server copy can’t be read right now. Try again when connected.', 'error');
         }
@@ -585,12 +589,13 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
     resolveConflictRef.current = resolveConflict;
     /** Show "someone else changed it" in the status bar; ask straight away after a Save the user pressed. */
     const showConflictRef = useRef((ask?: boolean) => {});
+    const unknownBaseRef = useRef(false); // the conflict is "no record of the opened version", not a known change
     showConflictRef.current = (ask?: boolean) => {
-        saveStatus.needsAttention(docIdRef.current, { message: 'Conflict · choose a version (saved on this PC)', action: 'Choose…', resolve: () => { resolveConflictRef.current(); } });
+        saveStatus.needsAttention(docIdRef.current, { message: 'Conflict · choose a version (saved on this computer)', action: 'Choose…', resolve: () => { resolveConflictRef.current(); } });
         if (ask) setTimeout(() => resolveConflictRef.current(), 0);
     };
 
-    /** Server file moved or deleted: choose a new server location, or keep the report on this PC only. */
+    /** Server file moved or deleted: choose a new server location, or keep the report on this computer only. */
     const resolveMissing = async () => {
         const path = savedFilePathRef.current, serverPath = serverPathRef.current;
         if (!path) return;
@@ -613,7 +618,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
     resolveMissingRef.current = resolveMissing;
     const showMissingRef = useRef((ask?: boolean) => {});
     showMissingRef.current = (ask?: boolean) => {
-        saveStatus.needsAttention(docIdRef.current, { message: 'Server file missing (saved on this PC)', action: 'Choose…', resolve: () => { resolveMissingRef.current(); } });
+        saveStatus.needsAttention(docIdRef.current, { message: 'Server file missing (saved on this computer)', action: 'Choose…', resolve: () => { resolveMissingRef.current(); } });
         if (ask) setTimeout(() => resolveMissingRef.current(), 0);
     };
 
@@ -676,12 +681,12 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
 
     /**
      * Move to server: copy this report to a server folder the user picks (checked after writing),
-     * and keep the file on this PC as its local copy for offline work. Later saves update both.
+     * and keep the file on this computer as its local copy for offline work. Later saves update both.
      */
     const moveToServer = async (relocate = false) => {
         const api = (window as any).electronAPI;
         if (!api?.moveToServer || !api?.chooseServerTarget) { toast('Move to server needs the desktop app.', 'error'); return; }
-        // The report needs to be saved on this PC first.
+        // The report needs to be saved on this computer first.
         if (!savedFilePathRef.current || isDirtyRef.current) {
             await manualSave();
             if (!savedFilePathRef.current || isDirtyRef.current) return;
@@ -690,7 +695,7 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
         const existing = await api.linkGet?.(localPath);
         if (existing && !relocate) { toast(`Already on the server: ${existing.serverPath}`, 'info'); return; }
         if (!existing && !relocate && (await api.isNetworkPath?.(localPath))) {
-            // Already saved straight to the server: offer a copy on this PC for offline work instead.
+            // Already saved straight to the server: offer a copy on this computer for offline work instead.
             await keepLocalCopy();
             return;
         }
@@ -727,31 +732,31 @@ export function useProjectSave<S>(opts: ProjectSaveOptions<S>) {
         markSaved(editGenRef.current, o.getDate ? (o.getDate(s) ?? null) : undefined);
         saveStatus.update(id, { serverPath: r.serverPath });
         saveStatus.succeeded(id, { path: localPath, network: true, verified: r.verified });
-        toast(`Moved to the server: ${r.serverPath}. A local copy stays on this PC for offline work.`);
+        toast(`Moved to the server: ${r.serverPath}. A local copy stays on this computer for offline work.`);
         lockRef.current();
     };
 
     /**
-     * "Keep a copy on this PC" for a report saved straight to the server: write a local copy,
-     * link it, and work from it (saves update both; offline saves wait on this PC).
+     * "Keep a copy on this computer" for a report saved straight to the server: write a local copy,
+     * link it, and work from it (saves update both; offline saves wait on this computer).
      */
     const keepLocalCopy = async () => {
         const api = (window as any).electronAPI;
         const serverPath = savedFilePathRef.current;
         if (!serverPath || !api?.linkLocalCopy) return;
-        const target = await api.chooseServerTarget(baseName(serverPath), 'Keep a copy on this PC — choose a folder on this computer', 'Keep copy here');
+        const target = await api.chooseServerTarget(baseName(serverPath), 'Keep a copy on this computer — choose a folder on this computer', 'Keep copy here');
         if (!target) return;
         if (await api.isNetworkPath?.(target)) { toast('Pick a folder on this computer (not the server) for the offline copy.', 'error'); return; }
         const o = optsRef.current;
         const payload = await o.buildFile(o.getSnapshot());
         { const bad = validateReport(o.appType, payload); if (bad) { toast(`Not copied: ${bad}`, 'error'); return; } }
         const r = await api.linkLocalCopy(serverPath, target, payload);
-        if (!r?.success) { toast(r?.error || 'Couldn’t make the copy on this PC.', 'error'); return; }
+        if (!r?.success) { toast(r?.error || 'Couldn’t make the copy on this computer.', 'error'); return; }
         savedFilePathRef.current = r.localPath;
         serverPathRef.current = serverPath;
         rememberFilePath(projectTimestampRef.current, r.localPath);
         saveStatus.update(docIdRef.current, { path: r.localPath, serverPath });
-        toast('A copy is kept on this PC for offline work. Saves update both; offline saves upload when the server is back.');
+        toast('A copy is kept on this computer for offline work. Saves update both; offline saves upload when the server is back.');
     };
 
     /** File → Version history…: pick an earlier version; it opens as unsaved changes. */

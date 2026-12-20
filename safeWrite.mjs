@@ -83,14 +83,37 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 /** Read the saved file back and compare it with what we meant to write. */
 async function verifySaved(filePath, buf, expectedHash, ms) {
   const final = await withTimeout(fs.promises.stat(filePath), 'checking the saved file', null, ms);
-  if (final.size !== buf.length) {
+  const uncached = await needsUncachedRead(filePath);
+  if (!uncached && final.size !== buf.length) {
     throw Object.assign(new Error(`Saved file size doesn't match (${final.size} of ${buf.length} bytes).`), { code: 'EIO' });
   }
-  const back = await withTimeout(fs.promises.readFile(filePath), 'checking the saved file', null, ms);
+  const back = await withTimeout(readFresh(filePath), 'checking the saved file', null, ms);
   if (sha256(back) !== expectedHash) {
     throw Object.assign(new Error("The saved file didn't match what was written (checksum mismatch). Your previous copy may still be there; save again."), { code: 'EVERIFY' });
   }
-  return final;
+  return uncached ? { size: buf.length, mtimeMs: 0 } : final; // a cached time can't be relied on: compare contents next time
+}
+
+/**
+ * macOS keeps its own copy of files on network shares in memory, and goes on using it after
+ * another computer has changed the file, or when a write never fully reached the server. Both
+ * were seen in testing: a colleague's save not noticed, and a damaged file "verified". So on a
+ * Mac, anything that decides whether a server file is safe to replace, or was really saved, is
+ * read from the server itself: dd with iflag=direct turns the cache off (F_NOCACHE), which
+ * Node can't do. Elsewhere this is an ordinary read.
+ */
+const needsUncachedRead = async (filePath) => process.platform === 'darwin' && await isNetworkPath(filePath).catch(() => false);
+async function readFresh(filePath) {
+  if (!(await needsUncachedRead(filePath))) return fs.promises.readFile(filePath);
+  return new Promise((resolve, reject) => {
+    execFile('/bin/dd', [`if=${filePath}`, 'iflag=direct', 'bs=1m', 'status=none'], { encoding: 'buffer', maxBuffer: Infinity, env: { LC_ALL: 'C' } }, (err, stdout, stderr) => {
+      if (!err) return resolve(stdout);
+      const why = String(stderr);
+      if (/unknown (iflag|operand|status)/i.test(why)) return fs.promises.readFile(filePath).then(resolve, reject); // macOS too old for it
+      const code = /No such file/i.test(why) ? 'ENOENT' : /Permission denied|not permitted/i.test(why) ? 'EACCES' : /timed out/i.test(why) ? 'ETIMEDOUT' : 'EIO';
+      reject(Object.assign(new Error(why.trim() || err.message), { code }));
+    });
+  });
 }
 
 /** Non-atomic fallback: write straight into the existing file, then verify it. */
@@ -105,19 +128,49 @@ async function writeInPlace(filePath, buf, started, hash, report, ms) {
 }
 
 /** Remove temp files left behind by a crash mid-save (background, best effort). */
-function cleanStaleTemps(filePath) {
+function cleanStaleTemps(filePath, olderThanMs = STALE_TEMP_MS) {
   const dir = path.dirname(filePath);
   const prefix = path.basename(filePath) + '.';
-  fs.promises.readdir(dir).then(names => Promise.all(names
+  return fs.promises.readdir(dir).then(names => Promise.all(names
     .filter(n => n.startsWith(prefix) && n.endsWith('.saving'))
     .map(async n => {
       const full = path.join(dir, n);
       const st = await fs.promises.stat(full);
-      if (Date.now() - st.mtimeMs > STALE_TEMP_MS) await fs.promises.unlink(full);
+      if (olderThanMs === 0 || Date.now() - st.mtimeMs > olderThanMs) await fs.promises.unlink(full);
     }))).catch(() => {});
 }
 
-const tempNameFor = (filePath) => path.join(path.dirname(filePath), `${path.basename(filePath)}.${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.saving`);
+// The name carries the start of the contents' checksum, so a temp file left by a crash can be
+// told apart from a half-written one (see finishInterruptedReplace).
+const tempNameFor = (filePath, hash) => path.join(path.dirname(filePath), `${path.basename(filePath)}.${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${hash.slice(0, 16)}.saving`);
+
+/**
+ * Replacing a file on a share isn't always one step: macOS deletes the old file, then renames
+ * the new one into place. A crash or dropped connection in between leaves no file, only the
+ * finished temp file. If `filePath` is missing and a complete temp file for it is there, put
+ * it in place. Call with the server write lock held, so it can't be another computer's save
+ * in progress. Returns the contents put in place, or null.
+ */
+async function finishInterruptedReplace(filePath) {
+  const dir = path.dirname(filePath), prefix = path.basename(filePath) + '.';
+  try {
+    const found = [];
+    const names = await fs.promises.readdir(dir);
+    if (names.includes(path.basename(filePath))) return null; // it is there after all
+    for (const n of names) {
+      const m = n.startsWith(prefix) && /^\d+-(\d+)-[a-z0-9]+-([0-9a-f]{16})\.saving$/.exec(n.slice(prefix.length));
+      if (m) found.push({ full: path.join(dir, n), at: Number(m[1]), hash: m[2] });
+    }
+    for (const t of found.sort((a, b) => b.at - a.at)) {
+      const buf = await readFresh(t.full);
+      if (sha256(buf).slice(0, 16) !== t.hash) continue; // half-written
+      if (await exists(filePath)) return null;
+      await fs.promises.rename(t.full, filePath);
+      return buf;
+    }
+  } catch { /* folder not reachable: tried again at the next save */ }
+  return null;
+}
 
 /**
  * @param {(p: { pct: number, phase: 'writing' | 'verifying' | 'done' }) => void} [onProgress]
@@ -155,7 +208,7 @@ async function writeFileAtomic(filePath, data, onProgress, opts = {}) {
       inFlight = atomicWriteFile(filePath, stream, {
         fsync: true,
         timeout: LOCK_RETRY_TIMEOUT_MS,
-        tmpCreate: tempNameFor,
+        tmpCreate: (p) => tempNameFor(p, hash),
         tmpCreated: () => { tempCreated = true; },
       });
       await withTimeout(inFlight, 'saving the file', null, ms);
@@ -189,9 +242,16 @@ async function writeFileAtomic(filePath, data, onProgress, opts = {}) {
   }
 }
 
+/**
+ * The key a path is recorded and looked up under. Windows and macOS file names ignore case,
+ * and the same accented name can be spelled two ways in Unicode ("é" as one character, or
+ * "e" + a combining accent; macOS often uses the second). Unicode NFC (UAX #15) makes them one.
+ */
+const pathKey = (p) => path.resolve(p).normalize('NFC').toLowerCase();
+
 /** Queue writes per path; a write that arrives while another is waiting replaces it. */
 function safeWriteFile(filePath, data, onProgress, opts = {}) {
-  const key = path.resolve(filePath).toLowerCase();
+  const key = pathKey(filePath);
   let q = writeQueues.get(key);
   if (!q) { q = { busy: false, next: null }; writeQueues.set(key, q); }
   return new Promise((resolve) => {
@@ -214,44 +274,175 @@ function safeWriteFile(filePath, data, onProgress, opts = {}) {
 
 
 // ─── Network drives (for "Saved to server" and for storing server paths) ─────
-// UNC paths (\\server\share) are network paths. For drive letters, Windows is asked
-// once which are mapped network drives (DriveType 4) and what share each points to,
-// so a report moved to S:\Projects is remembered as \\server\share\Projects and
-// still works on a laptop that maps the share to P:.
-let networkDrives = null; // Promise<Map<'S:', '\\server\share'>>
+// Which files are on the server, on every platform. Safety does NOT depend on this:
+// every save runs the conflict check and the cross-computer write lock wherever the
+// file is (serverLinks.checkedWrite). Recognising the server only adds the server-only
+// behaviour: the "Saved to server" badges, the pause switch, missing-file protection
+// and Move to server.
+//
+//  Windows: UNC paths (\\server\share) are network paths. For drive letters, Windows is
+//           asked which are mapped network drives (DriveType 4) and what share each
+//           points to, so a report moved to S:\Projects is remembered as
+//           \\server\share\Projects and still works on a laptop that maps it to P:.
+//  macOS:   shares are mounted under /Volumes; `mount` lists them with their type
+//           (smbfs, afpfs, nfs, webdav) and source (//user@server/Share).
+//  Linux:   /proc/mounts (cifs, smb3, nfs, nfs4).
+// Shares get connected and disconnected while the app runs, so the list is refreshed
+// once it is a minute old.
+const NETWORK_FS = new Set(['smbfs', 'afpfs', 'nfs', 'nfs4', 'webdav', 'cifs', 'smb3']);
+const DRIVES_TTL_MS = 60_000;
+let networkDrives = null;  // Promise<Map<'S:' | '/Volumes/Projects', '\\server\share'>>
+let drivesAt = 0;
+let drivesFixed = false;   // tests: never refresh
+
+/** `//user@server/Share` or `server:/export` → `\\server\Share` (the share's Windows name). */
+function shareToUnc(source) {
+  let m = /^\/\/(?:[^@/]*@)?([^/]+)\/(.+)$/.exec(source);           // smbfs / afpfs / cifs / webdav-style
+  if (m) return `\\\\${m[1]}\\${decodeURIComponent(m[2]).replace(/\//g, '\\')}`;
+  m = /^([^:/]+):\/?(.*)$/.exec(source);                              // nfs  server:/export
+  if (m) return `\\\\${m[1]}\\${m[2].replace(/\//g, '\\')}`;
+  return source;
+}
+/** Parse `mount` (macOS) output: "//kole@fs01/Projects on /Volumes/Projects (smbfs, nodev, …)". */
+function parseMacMounts(text) {
+  const map = new Map();
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^(.+?) on (\/.+?) \(([^,)]+)/.exec(line.trim());
+    if (m && NETWORK_FS.has(m[3].trim().toLowerCase())) map.set(m[2], shareToUnc(m[1]));
+  }
+  return map;
+}
+/** Parse /proc/mounts (Linux): "//fs01/Projects /mnt/projects cifs rw,… 0 0". Spaces are \040. */
+function parseLinuxMounts(text) {
+  const map = new Map();
+  const un = (s) => s.replace(/\\040/g, ' ');
+  for (const line of String(text).split(/\r?\n/)) {
+    const [src, mnt, type] = line.trim().split(/\s+/);
+    if (src && mnt && NETWORK_FS.has((type || '').toLowerCase())) map.set(un(mnt), shareToUnc(un(src)));
+  }
+  return map;
+}
 function listNetworkDrives() {
-  if (networkDrives) return networkDrives;
+  if (networkDrives && (drivesFixed || Date.now() - drivesAt < DRIVES_TTL_MS)) return networkDrives;
+  drivesAt = Date.now();
   networkDrives = new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve(new Map());
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }"],
-      { timeout: 8000, windowsHide: true },
-      (err, stdout) => {
-        const map = new Map();
-        if (!err) for (const line of String(stdout).split(/\r?\n/)) {
-          const [dev, provider] = line.trim().split('|');
-          if (dev) map.set(dev.toUpperCase(), (provider || '').trim());
-        }
-        resolve(map);
-      });
+    if (process.platform === 'win32') {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }"],
+        { timeout: 8000, windowsHide: true },
+        (err, stdout) => {
+          const map = new Map();
+          if (!err) for (const line of String(stdout).split(/\r?\n/)) {
+            const [dev, provider] = line.trim().split('|');
+            if (dev) map.set(dev.toUpperCase(), (provider || '').trim());
+          }
+          resolve(map);
+        });
+    } else if (process.platform === 'darwin') {
+      execFile('/sbin/mount', [], { timeout: 8000 }, (err, stdout) => resolve(err ? new Map() : parseMacMounts(stdout)));
+    } else {
+      fs.promises.readFile('/proc/mounts', 'utf8').then(parseLinuxMounts, () => new Map()).then(resolve);
+    }
   });
   return networkDrives;
 }
-/** Tests only: pretend these drive letters are mapped. */
-function _setNetworkDrives(entries) { networkDrives = Promise.resolve(new Map(Object.entries(entries))); }
+/** Tests only: pretend these drive letters / mount points are network shares. */
+function _setNetworkDrives(entries) { networkDrives = Promise.resolve(new Map(Object.entries(entries))); drivesFixed = true; }
+
+/** The network mount a POSIX path is on: { mount, unc } for the longest matching mount point, or null. */
+function mountOf(filePath, drives) {
+  let best = null;
+  for (const [mnt, unc] of drives) {
+    if (!mnt.startsWith('/')) continue;
+    const root = mnt.replace(/\/+$/, '');
+    if ((filePath === root || filePath.startsWith(root + '/')) && (!best || root.length > best.mount.length)) best = { mount: root, unc };
+  }
+  return best;
+}
+
 async function isNetworkPath(filePath) {
   if (!filePath) return false;
   if (/^[\\/]{2}[^\\/]/.test(filePath)) return true;
+  const drives = await listNetworkDrives();
   const m = /^([a-z]:)/i.exec(filePath);
-  if (!m) return false;
-  return (await listNetworkDrives()).has(m[1].toUpperCase());
+  if (m) return drives.has(m[1].toUpperCase());
+  return filePath.startsWith('/') && !!mountOf(filePath, drives);
 }
-/** S:\Projects\a.dfr → \\server\share\Projects\a.dfr when S: is a mapped drive; otherwise unchanged. */
+/**
+ * S:\Projects\a.dfr → \\server\share\Projects\a.dfr when S: is a mapped drive; otherwise unchanged.
+ * Only drive letters are converted: a UNC path can be opened on Windows, but not on a Mac,
+ * so a Mac keeps its /Volumes path (use windowsPathOf for the share's Windows name).
+ */
 async function toUncPath(filePath) {
   const m = /^([a-z]:)(.*)$/i.exec(filePath || '');
   if (!m) return filePath;
   const provider = (await listNetworkDrives()).get(m[1].toUpperCase());
   return provider ? provider.replace(/[\\/]+$/, '') + m[2] : filePath;
 }
+/**
+ * The top folder of the share `filePath` is on: \\server\Share, S:\ (mapped drive) or the
+ * mount point (/Volumes/Share). null if the file isn't on a recognised share.
+ */
+async function shareRootOf(filePath) {
+  if (!filePath) return null;
+  const unc = /^([\\/]{2}[^\\/]+[\\/][^\\/]+)/.exec(filePath);
+  if (unc) return unc[1];
+  const drives = await listNetworkDrives();
+  const m = /^([a-z]:)/i.exec(filePath);
+  if (m) return drives.has(m[1].toUpperCase()) ? m[1].toUpperCase() + path.sep : null;
+  return filePath.startsWith('/') ? (mountOf(filePath, drives)?.mount ?? null) : null;
+}
+/**
+ * How Windows computers see this path: /Volumes/Projects/Site A/a.dfr → \\fs01\Projects\Site A\a.dfr.
+ * Used to check names and path lengths against Windows' limits from a Mac. A local Mac path
+ * (not on a share) has no Windows equivalent and is returned unchanged.
+ */
+async function windowsPathOf(filePath) {
+  if (!filePath) return filePath;
+  if (/^[a-z]:/i.test(filePath)) return toUncPath(filePath);
+  if (/^[\\/]{2}[^\\/]/.test(filePath)) return filePath.replace(/\//g, '\\');
+  const hit = mountOf(filePath, await listNetworkDrives());
+  if (!hit) return filePath;
+  return hit.unc.replace(/[\\/]+$/, '') + filePath.slice(hit.mount.length).replace(/\//g, '\\');
+}
 
-export { safeWriteFile, writeFileAtomic, friendlyWriteError, isNetworkPath, toUncPath, _setNetworkDrives, _setTestTimings };
+// ─── Names every computer can open ───────────────────────────────────────────
+// A Mac (and Linux) can save names Windows can't open or even list properly. New report
+// files are checked against Windows' rules on every platform, so a report saved on any
+// computer opens on all of them.
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i;
+const MAX_WINDOWS_PATH = 259; // MAX_PATH (260) minus the terminating NUL
+/**
+ * Why `name` (a file name, not a path) can't be used on Windows, or null if it can.
+ */
+function windowsNameProblem(name) {
+  if (!name || !name.trim()) return 'The file name is empty.';
+  if (/[<>:"/\\|?*]/.test(name)) return 'The file name has characters Windows doesn’t allow (< > : " / \\ | ? *). Rename it and save again.';
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f]/.test(name)) return 'The file name has hidden control characters. Rename it and save again.';
+  if (/[ .]$/.test(name)) return 'Windows can’t open a file whose name ends in a space or a full stop. Rename it and save again.';
+  if (WINDOWS_RESERVED.test(name)) return `“${name}” is a name Windows reserves. Pick another name.`;
+  if (name.length > 255) return 'The file name is too long. Shorten it and save again.';
+  return null;
+}
+/**
+ * For a new report file: why it couldn't be opened on a Windows computer, or null.
+ * Checks the file name, and for files on a share the full path as Windows sees it.
+ */
+async function portablePathProblem(filePath) {
+  const nameProblem = windowsNameProblem(path.basename(filePath || ''));
+  if (nameProblem) return nameProblem;
+  if (await isNetworkPath(filePath).catch(() => false)) {
+    const win = await windowsPathOf(filePath);
+    if (win.length > MAX_WINDOWS_PATH) return 'That folder path is too long for Windows computers to open. Pick a folder nearer the top of the share, or shorten the file name.';
+  }
+  return null;
+}
+/** A macOS AppleDouble helper ("._name"), left next to files on shares: never a report. */
+const isMacHelperFile = (filePath) => /(^|[\\/])\._[^\\/]*$/.test(filePath || '');
+
+export {
+  safeWriteFile, writeFileAtomic, readFresh, needsUncachedRead, finishInterruptedReplace, cleanStaleTemps, friendlyWriteError, isNetworkPath, toUncPath, windowsPathOf, pathKey, shareRootOf,
+  windowsNameProblem, portablePathProblem, isMacHelperFile, parseMacMounts, parseLinuxMounts,
+  _setNetworkDrives, _setTestTimings,
+};

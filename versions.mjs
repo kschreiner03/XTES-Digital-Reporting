@@ -12,7 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { safeWriteFile } from './safeWrite.mjs';
+import { safeWriteFile, readFresh, pathKey } from './safeWrite.mjs';
 
 let baseDir = null;
 let KEEP_RECENT = 10;
@@ -23,7 +23,7 @@ export function initVersions(dir) { baseDir = path.join(dir, 'Versions'); }
 export function _setRetention(recent, days) { KEEP_RECENT = recent; KEEP_DAYS = days; }
 
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
-const idFor = (filePath) => crypto.createHash('sha1').update(path.resolve(filePath).toLowerCase()).digest('hex').slice(0, 20);
+const idFor = (filePath) => crypto.createHash('sha1').update(pathKey(filePath)).digest('hex').slice(0, 20);
 const dirFor = (filePath) => path.join(baseDir, idFor(filePath));
 const indexFile = (filePath) => path.join(dirFor(filePath), 'index.json');
 
@@ -38,7 +38,7 @@ export async function addVersion(filePath, data, reason = 'save') {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
   const sha = sha256(buf);
   try { await fs.promises.mkdir(dirFor(filePath), { recursive: true }); }
-  catch (err) { return { success: false, error: `Can’t use the version history folder on this PC (${err.code || err.message}).` }; }
+  catch (err) { return { success: false, error: `Can’t use the version history folder on this computer (${err.code || err.message}).` }; }
   const idx = await readIndex(filePath);
   if (idx.entries[0]?.sha === sha) return { success: true, unchanged: true };
   const name = `${Date.now()}-${sha.slice(0, 10)}.data`;
@@ -57,10 +57,19 @@ export async function keepCurrentBeforeReplace(filePath, knownSha) {
   const idx = await readIndex(filePath);
   if (knownSha && idx.entries.some(e => e.sha === knownSha)) return { success: true };
   let current;
-  try { current = await fs.promises.readFile(filePath); }
+  try { current = await readFresh(filePath); }
   catch (e) { return e.code === 'ENOENT' ? { success: true } : { success: false, error: 'Couldn’t read the current file to keep a copy of it before replacing it.' }; }
   if (idx.entries.some(e => e.sha === sha256(current))) return { success: true };
   return addVersion(filePath, current, 'before replace');
+}
+
+/**
+ * Did this computer itself save exactly these contents to `filePath`? (A "save" entry in its
+ * history, not a copy of someone else's version kept before replacing it.) Used as proof of
+ * which version a report was opened from when no other record survives.
+ */
+export async function savedHere(filePath, sha) {
+  return (await readIndex(filePath)).entries.some(e => e.sha === sha && e.reason === 'save');
 }
 
 /** Versions of a report, newest first. */

@@ -713,7 +713,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                                     <div className="flex items-center justify-between py-3 gap-4">
                                         <div>
                                             <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Pause saving to the server</p>
-                                            <p className="text-xs text-gray-500 dark:text-gray-400">Saves stay on this PC and upload when turned back on. Use this during server maintenance or if IT asks.</p>
+                                            <p className="text-xs text-gray-500 dark:text-gray-400">Saves stay on this computer and upload when turned back on. Use this during server maintenance or if IT asks.</p>
                                         </div>
                                         <button onClick={toggleServerPaused} role="switch" aria-checked={serverPaused}
                                             className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${serverPaused ? 'bg-amber-500' : 'bg-gray-300 dark:bg-gray-600'}`}>
@@ -721,7 +721,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ onClose }) => {
                                         </button>
                                     </div>
                                     {versionsBytes != null && (
-                                        <p className="text-xs text-gray-500 dark:text-gray-400">Version history on this PC uses {versionsBytes > 1e9 ? `${(versionsBytes / 1e9).toFixed(1)} GB` : `${Math.round(versionsBytes / 1e6)} MB`} (10 recent versions plus one per day for 30 days, per report).</p>
+                                        <p className="text-xs text-gray-500 dark:text-gray-400">Version history on this computer uses {versionsBytes > 1e9 ? `${(versionsBytes / 1e9).toFixed(1)} GB` : `${Math.round(versionsBytes / 1e6)} MB`} (10 recent versions plus one per day for 30 days, per report).</p>
                                     )}
                                 </div>
 

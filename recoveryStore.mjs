@@ -14,7 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { safeWriteFile } from './safeWrite.mjs';
+import { safeWriteFile, pathKey } from './safeWrite.mjs';
 
 let baseDir = null;
 /** Call once at startup with app.getPath('userData'). */
@@ -28,11 +28,11 @@ const dirOf = (kind) => {
 };
 const safeKey = (k) => String(k).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
 /** Pending saves are keyed by the server file they belong to. */
-export const pendingKey = (targetPath) => crypto.createHash('sha1').update(path.resolve(targetPath).toLowerCase()).digest('hex');
+export const pendingKey = (targetPath) => crypto.createHash('sha1').update(pathKey(targetPath)).digest('hex');
 
 async function put(kind, key, meta, payload) {
   let d;
-  try { d = dirOf(kind); } catch (err) { return { success: false, error: `Can’t use the app’s data folder on this PC (${err.code || err.message}).` }; }
+  try { d = dirOf(kind); } catch (err) { return { success: false, error: `Can’t use the app’s data folder on this computer (${err.code || err.message}).` }; }
   const k = safeKey(key);
   const data = await safeWriteFile(path.join(d, `${k}.data`), payload);
   if (!data.success) return data;

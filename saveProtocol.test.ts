@@ -59,10 +59,42 @@ describe('server write lock (shared by every computer)', () => {
 
     it('takes over a lock abandoned by a crashed or disconnected writer', async () => {
         const { local, remote } = await moved();
-        otherComputerLock(remote, 2 * 60_000);       // not renewed for 2 minutes
+        otherComputerLock(remote, 2 * 3600_000);     // not renewed for 2 hours: beyond any clock difference
         expect((await links.linkedSave(local, report(2))).server).toBe('saved');
         expect(read(remote)).toBe(report(2));
         expect(fs.existsSync(lock.writeLockPathFor(remote))).toBe(false); // released
+    });
+
+    it("doesn't trust the other computer's clock: a lock that only looks old is not taken over", async () => {
+        // The writer's clock is 2 minutes behind this computer's, so its live lock looks 2 minutes stale.
+        const { local, remote } = await moved();
+        otherComputerLock(remote, 2 * 60_000);
+        const r = await links.linkedSave(local, report(2));
+        expect(r.server).toBe('unreachable');
+        expect((r as any).busy).toBe(true);
+        expect(read(remote)).toBe(report(1));
+    });
+
+    it('takes over a lock once this computer has itself watched it go unrenewed for the lease', async () => {
+        lock._setWriteLockTimings({ lease: 300, heartbeat: 10_000, wait: 1500 });
+        const { local, remote } = await moved();
+        otherComputerLock(remote);                   // looks fresh, but its writer has crashed
+        expect((await links.linkedSave(local, report(2))).server).toBe('saved');
+        expect(read(remote)).toBe(report(2));
+    });
+
+    it('keeps waiting while the other computer renews its lock, whatever its clock says', async () => {
+        lock._setWriteLockTimings({ lease: 300, heartbeat: 10_000, wait: 900 });
+        const { local, remote } = await moved();
+        const lp = otherComputerLock(remote, 3600_000); // clock far behind: every renewal looks an hour old
+        let n = 0;
+        const renew = setInterval(() => { const t = new Date(Date.now() - 3600_000 + ++n * 1000); fs.utimesSync(lp, t, t); }, 100);
+        try {
+            lock._setSkewAllowance(2 * 3600_000);
+            const r = await links.linkedSave(local, report(2));
+            expect((r as any).busy).toBe(true);
+            expect(read(remote)).toBe(report(1));
+        } finally { clearInterval(renew); lock._setSkewAllowance(10 * 60_000); }
     });
 
     it('a writer that lost its lock does not publish (fencing)', async () => {

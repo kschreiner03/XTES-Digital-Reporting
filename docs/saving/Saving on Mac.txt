@@ -1,0 +1,369 @@
+X-TES DIGITAL REPORTING — HOW SAVING WORKS ON A MAC
+===================================================
+
+Applies to: version 1.1.7-beta and later.
+Other note: "Saving on Windows.txt" (same folder).
+
+This note is in layers. Read as far as you need:
+
+  Part 1  The short version ............................. everyone
+  Part 2  What happens when you press Save .............. anyone curious
+  Part 3  Working with the office server ................ anyone who saves to the share
+  Part 4  Messages you might see and what to do ......... everyone
+  Part 5  Where things are kept on this Mac ............. support / IT
+  Part 6  Technical detail .............................. IT / developers
+  Part 7  Mac and Windows on the same server ............ IT / developers
+
+
+-------------------------------------------------------------------------------
+PART 1 — THE SHORT VERSION
+-------------------------------------------------------------------------------
+
+  * Saving works the same as on the Windows PCs, and the Mac and the PCs can
+    work on the same office server safely together.
+
+  * Save often. Every save is checked: the app reads the file back after writing
+    it and only says "Saved" if it matches exactly.
+
+  * If the server can't be reached (no VPN, no Wi-Fi, server not connected in
+    Finder), your save is kept safely on this Mac and goes up to the server by
+    itself once you're connected again.
+
+  * The app never quietly overwrites someone else's work. If the file on the
+    server changed since you opened it, the app stops and asks which version to
+    keep. Whatever you pick, the other version is kept too.
+
+  * Old versions are kept: the last 10 saves, plus one per day for 30 days.
+    Open them from the report's menu: "Version history…".
+
+  * If the app or the Mac crashes, your recent typing is recovered the next time
+    you open the app (AutoRecover, every few seconds while you type).
+
+  * Name reports so Windows can open them too: no colon (:), question mark,
+    asterisk, quotes, < > | / \ , and don't end a name with a space or a full
+    stop. The app checks this for you.
+
+  * Keep this app up to date. Everyone saving to the same server must use a
+    version that follows the same rules (see Part 3, "Keep the app updated").
+
+
+-------------------------------------------------------------------------------
+PART 2 — WHAT HAPPENS WHEN YOU PRESS SAVE
+-------------------------------------------------------------------------------
+
+Saving is built so that a report on disk is always either the complete old
+version or the complete new version — never half of one, never empty.
+
+  1. The report is checked first: its structure, and that every photo it refers
+     to is actually inside the file. A broken report is not written; your work
+     stays open on screen and you're told why.
+
+  2. The save is written down on this Mac before anything is replaced (a
+     "journal"). If the battery dies a moment later, the app finishes the save
+     the next time it starts.
+
+  3. The version about to be replaced is put in version history.
+
+  4. The new version is written to a temporary file next to the report, pushed
+     all the way to the disk, and then swapped in place of the old file in one
+     step. The temporary file ends in ".saving"; you may glimpse it in Finder
+     during a save. Leftovers from a crash are cleaned up later.
+
+  5. The file is read back and compared with what was meant to be saved (a
+     SHA-256 checksum: a fingerprint that changes if even one character
+     differs). Only if they match does the app say "Saved".
+
+While you type, AutoRecover also keeps a snapshot on this Mac: 8 seconds after
+you stop typing, and at least once a minute while you keep going. That's only
+for crash recovery; it doesn't replace pressing Save.
+
+
+-------------------------------------------------------------------------------
+PART 3 — WORKING WITH THE OFFICE SERVER
+-------------------------------------------------------------------------------
+
+Connecting to the server
+------------------------
+In Finder choose Go → Connect to Server… and enter the share's address, for
+example smb://<server>/<Share> (IT can give you the exact one). It then appears
+under /Volumes/<Share> and in Finder's sidebar under Locations. The app notices
+a newly connected server within a minute.
+
+Connect it the same way each time. If macOS ever connects it as "<Share>-1"
+(this can happen after a dropped connection), reports linked to the old name
+show as "isn't there any more". Eject both in Finder and connect again, or
+choose the new location when the app asks.
+
+Two ways to have a report on the server
+---------------------------------------
+  a) "Move to server…" (in the report's menu). The report is copied to the
+     server folder you choose, and the copy on this Mac stays linked to it. You
+     keep working on the Mac copy; every save updates both. This is the best way
+     for field work: it works offline, and catches up when you reconnect.
+
+  b) Save As straight into a server folder (/Volumes/<Share>/…). The file on the
+     server is the only copy. The app can offer "Keep a copy on this computer"
+     afterwards for offline work.
+
+Saving when you're offline
+--------------------------
+The Mac copy is always saved first. If the server can't be reached, the save
+waits on this Mac ("Waiting to upload"). The app retries by itself after 30 s,
+1, 2 and 5 minutes, then every 10 minutes, until it gets through. The home
+screen shows how many reports are waiting, and you're warned before exporting a
+report that hasn't reached the server yet.
+
+When someone else changed the file
+----------------------------------
+Before replacing a file on the server, the app checks it is still the version
+you opened or last saved. If someone else saved it in between, you're asked:
+
+  Keep mine     Your version goes on the server. Theirs is kept beside it as
+                "name (server copy <date time>).dfr" and in version history.
+  Use theirs    Their version is opened. Yours is kept as a copy
+                ("name (my copy <date time>).dfr").
+  Decide later  Your version stays safe on this Mac; the status bar reminds you.
+
+Sometimes the app can't tell whether someone else changed the file, because
+this Mac has no record of which version you opened (for example the first time
+you save an existing report from the server on this Mac). Then you see "Which
+version should be kept?" with the same choices. It's asked once; after that the
+app knows.
+
+Someone else has it open (IOGC audits)
+--------------------------------------
+While an IOGC audit is open, a small hidden file "~$<name>.lock" sits next to
+it saying who has it open and on which computer — Mac or PC. Anyone else opening
+it is told, and can open it read-only or edit anyway. If a computer crashed, its
+notice stops counting after a while (up to about 13 minutes).
+
+Closing the lid: while the Mac sleeps it can't renew that notice, so after a
+while others may be told the audit is free. Your own later saves are still
+checked against their changes, so nothing is overwritten unseen — but close
+the audit before putting the Mac away if others may need it.
+
+When the server file has gone
+-----------------------------
+If the report was moved, renamed or deleted on the server, the app won't
+recreate it in the old place. You choose: a new server location, keep it on this
+Mac only, or decide later.
+
+Pausing server saves
+--------------------
+Settings → "Saving to the Server" can pause every write to the server (for
+example during server maintenance). Saves on this Mac continue and go up when
+you turn it back on.
+
+Keep the app updated
+--------------------
+Every computer saving to the same server must follow the same rules. The top of
+each shared folder holds a small file, ".xtes-save-protocol.json", saying the
+lowest rule version allowed to save there. If your app is too old for it, saving
+to the server stops with a message to update; your work is kept on this Mac and
+goes up after updating. The app checks for updates when it starts and every
+hour — restart it to install one.
+
+Beta version: it does not update itself. Get each new beta from whoever sent you
+the last one. It also keeps its own data folder (see Part 5).
+
+IMPORTANT: version 1.1.6 and older don't know these rules at all and can't be
+stopped by them. Everyone must update before saving to a shared folder that
+newer versions also use.
+
+
+-------------------------------------------------------------------------------
+PART 4 — MESSAGES YOU MIGHT SEE AND WHAT TO DO
+-------------------------------------------------------------------------------
+
+  "Saved" / "Saved to the server"
+      Written and read back correctly. Nothing to do.
+
+  "Waiting to upload" / "N reports waiting for the server"
+      Saved on this Mac; the server wasn't reachable. Connect (VPN / network,
+      and the share in Finder); it goes up by itself.
+
+  "Someone else changed the server copy"  /  "Which version should be kept?"
+      See Part 3. Nothing is lost whichever you pick.
+
+  "<name> is saving this file right now. It will be retried."
+      Another computer is in the middle of saving the same file (seconds).
+      Nothing to do.
+
+  "The server file isn't there any more"
+      Someone moved, renamed or deleted it — or the share is connected under a
+      different name (see "Connecting to the server"). Choose a new location,
+      or keep it on this Mac.
+
+  "This shared folder needs a newer version of X-TES Digital Reporting"
+      Restart the app to install the update, or ask for the latest installer.
+      Your work is safe on this Mac.
+
+  "The file name has characters Windows doesn't allow" / "… ends in a space or
+  a full stop" / "… a name Windows reserves" / "path is too long"
+      Windows PCs couldn't open a file with that name. Rename it (for a date
+      like 12:30 use 12.30 or 1230) or pick a folder nearer the top of the share.
+
+  "That is a hidden helper file a Mac leaves on shared folders"
+      You opened a "._name" file. Open the file without "._" instead.
+
+  "Saving to the server is paused (Settings)"
+      Someone turned the pause on; turn it off in Settings when the server is
+      ready.
+
+Something still wrong? Use Help → "Create Problem Report…" to send the details
+to support. (The save log itself holds no report contents or file names.)
+
+
+-------------------------------------------------------------------------------
+PART 5 — WHERE THINGS ARE KEPT ON THIS MAC
+-------------------------------------------------------------------------------
+
+All in the app's data folder:
+    ~/Library/Application Support/X-TES Digital Reporting/
+(In Finder: Go → Go to Folder…, paste that path.)
+
+  Versions/                Version history (one folder per report).
+  AutoRecover/             Crash-recovery snapshots.
+  PendingSaves/            Saves waiting for the server (the journal).
+  Kept copies/             Your version, when you chose "Use theirs" and the
+                           server folder wouldn't take a copy.
+  server-links.json        Which Mac copy is linked to which server file.
+  known-files.json         Which version of each file this Mac last opened or
+                           saved (used by the "someone else changed it" check).
+  replacing.json           Server files this Mac is replacing right now, so a save cut
+                           off part way can be put right. Normally empty.
+  server-writes-paused     Present only while server saves are paused.
+  logs/save-log.txt        Save log: outcomes and timings, short report codes,
+                           no paths or contents.
+  logs/crash.log           Crash notes.
+
+The beta uses its own folder, "X-TES Digital Reporting (BETA)", beside this one.
+Don't edit these by hand. Deleting them loses history and waiting saves.
+Time Machine backs this folder up like the rest of your home folder.
+
+On the server, next to reports, you may see:
+  ~$<name>.lock            "Open on another computer" notice (IOGC). Hidden in
+                           Finder and in File Explorer.
+  ~$<name>.writing         Present for a few seconds while a save runs.
+  <name>.<numbers>.saving  Temporary file during a save.
+  .xtes-save-protocol.json (top of the share) Rule version for this share.
+  ._<name>, .DS_Store      Made by macOS itself, not by this app. Harmless.
+                           IT can stop .DS_Store files on network shares with:
+                           defaults write com.apple.desktopservices
+                             DSDontWriteNetworkStores -bool true
+
+
+-------------------------------------------------------------------------------
+PART 6 — TECHNICAL DETAIL (IT / DEVELOPERS)
+-------------------------------------------------------------------------------
+
+Code: safeWrite.mjs, serverLinks.mjs, fileLock.mjs, protocolGate.mjs,
+catchUp.mjs, recoveryStore.mjs, versions.mjs (main process);
+components/save/* (editors). Status of every item: docs/move-to-server-status.md.
+
+Each part follows an established protocol (same as on Windows):
+
+  Atomic replace ........... temp file + flush + rename(2) (atomically library;
+                             on macOS fsync is issued with F_FULLFSYNC by libuv),
+                             then SHA-256 read-back. No in-place fallback for
+                             reports. Timeout: 45 s + 2 s per MB.
+  Journal .................. write-ahead record (PendingSaves) before the local
+                             file is replaced; finished at next start.
+  Conflict check ........... optimistic concurrency, like HTTP If-Match
+                             (RFC 9110 §13.1.1): replace only if the file is
+                             still the version recorded at open/save (SHA-256,
+                             size, mtime). No record → "precondition required"
+                             (RFC 6585 §3): allowed only if the file is a version
+                             this Mac saved (version history), else the user
+                             chooses. The record is on disk before the report
+                             is shown.
+  Write lock ............... "~$name.writing", created with O_CREAT|O_EXCL on the
+                             share (smbfs should send this to the server as an
+                             SMB exclusive create — to be confirmed in the
+                             office share test). Held from reading the server
+                             version through backup, replace, read-back and
+                             recording. Renewed every 10 s; lease 60 s. Fencing
+                             check before publishing.
+  Lease timing ............. leases (Gray & Cheriton, 1989): a lock counts as
+                             abandoned only after this computer has itself seen
+                             it go unrenewed for the lease, timed on its own
+                             clock — or when its time is over 10 minutes past the
+                             lease. A Mac and a PC whose clocks disagree can't
+                             take each other's live lock.
+  Open notice .............. Office-style owner file "~$name.lock" (IOGC),
+                             renewed every minute; ended when not renewed for
+                             3 minutes (+ the same clock allowance). Hidden with
+                             chflags hidden on macOS, attrib +h on Windows.
+  Protocol gate ............ like SQLite's file-format version numbers:
+                             .xtes-save-protocol.json { minimumProtocol } at the
+                             mount point. This app is protocol 2. Lower → raised;
+                             higher → server writes refused (EPROTOCOL) and kept
+                             on the Mac.
+  Path keys ................ case-insensitive, Unicode NFC (UAX #15). macOS often
+                             spells accented names decomposed (NFD); without this
+                             "Montréal.dfr" typed on a Mac and on a PC could be two
+                             records for one file.
+  Server detection ......... `mount` output, filesystems smbfs, afpfs, nfs and
+                             webdav; the mount point (/Volumes/<Share>) is the
+                             share's root and its source (//user@server/Share)
+                             gives the Windows name \\server\Share. Refreshed every
+                             minute. Linked reports keep the /Volumes path (a
+                             \\server path can't be opened on a Mac).
+  Not recognised as server . still gets the conflict check and the write lock;
+                             only badges, the pause switch, missing-file
+                             protection and the protocol gate need recognition.
+
+Two things macOS does differently on network shares
+--------------------------------------------------
+  Memory copies ............ macOS keeps its own copy of server files in memory and
+                             can go on using it after someone else saves, or when a
+                             write never fully arrived. The app therefore reads
+                             server files with the cache turned off (dd
+                             iflag=direct, i.e. F_NOCACHE) to check for changes,
+                             to verify a save, to open a report and to check locks.
+                             Cost: each save reads the whole report back from the
+                             server, so large reports take longer over a VPN.
+  Two-step replace ......... macOS removes the old file, then renames the new one
+                             into place. If the Mac crashes or loses the server in
+                             between, the report is missing and a finished
+                             "….saving" file is left. The app puts it back at its
+                             next start, or when any computer opens or saves it.
+
+Guarantee — read this carefully
+-------------------------------
+A file share can't reject a writer whose lock expired while it was writing (it
+has no fencing-token support; see Kleppmann, "How to do distributed locking",
+2016). The lock is also cooperative: Finder, File Explorer, sync tools and other
+programs ignore it. Whether macOS's own exclusive file locks (O_EXLOCK) are
+honoured by Windows clients over SMB is not documented reliably, so the app
+doesn't rely on them. The guarantee on a share is:
+
+    NEVER LOSE A VERSION: every version that is replaced is kept first (version
+    history, "server copy" / "other copy" files), and every save is verified.
+
+not "never overwrite". If a stronger guarantee is ever required, the storage
+must enforce it — e.g. SharePoint/OneDrive through Microsoft Graph, where a save
+with a stale ETag in If-Match is rejected by the server itself.
+
+
+-------------------------------------------------------------------------------
+PART 7 — MAC AND WINDOWS ON THE SAME SERVER
+-------------------------------------------------------------------------------
+
+  * Both follow the same protocol and see each other's lock files, because those
+    sit next to the report on the share.
+  * The Mac sees the share as /Volumes/<Share>; Windows as \\server\share or a
+    drive letter. The app maps the Mac path to the Windows name when checking
+    names and path lengths, so a Mac can't save a path too long for Windows.
+  * New file names are checked against Windows' rules on every computer:
+    no < > : " / \ | ? *, no control characters, no trailing space or full stop,
+    not CON / PRN / AUX / NUL / COM1–9 / LPT1–9, name up to 255 characters, full
+    path (as Windows sees it) up to 259 characters.
+  * macOS leaves "._<name>" and ".DS_Store" files on shares. They're harmless;
+    the app refuses to open "._" files as reports and skips them on import.
+  * Each computer keeps its own records (links, versions, waiting saves) in its
+    own data folder. Nothing about those records is stored on the share or in
+    the report file, so copying a report never copies them.
+
+Still to verify on the real office share with both a Mac and a PC: see the
+checklist in docs/move-to-server-status.md ("Office share checklist").

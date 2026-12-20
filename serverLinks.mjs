@@ -10,12 +10,12 @@
 //           that version; if someone else changed it, the save stops and the user chooses.
 //
 // Every save of a linked report:
-//   1. records the save on this PC first (PendingSaves = the journal), so a crash at any
+//   1. records the save on this computer first (PendingSaves = the journal), so a crash at any
 //      later point is finished at the next start;
 //   2. keeps the local file's current version in version history, and keeps both
 //      versions if the local file was changed outside the app (e.g. a OneDrive restore);
 //   3. writes the local copy (safe write + read-back check) — if that fails, stop;
-//   4. under the server write lock (fileLock.mjs — shared by every computer): reads the
+//   4. under the server write lock (fileLock.mjs — shared by every computer, Windows and Mac): reads the
 //      server version and applies the decision table:
 //        server already has exactly this version  → success, nothing uploaded
 //        server is the version we last saw         → publish (fenced), verify, record
@@ -29,12 +29,14 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { safeWriteFile, toUncPath, isNetworkPath } from './safeWrite.mjs';
+import { safeWriteFile, readFresh, needsUncachedRead, finishInterruptedReplace, cleanStaleTemps, toUncPath, isNetworkPath, portablePathProblem, pathKey } from './safeWrite.mjs';
 import { withServerWriteLock } from './fileLock.mjs';
+import { checkProtocol } from './protocolGate.mjs';
 import * as versions from './versions.mjs';
 import * as recovery from './recoveryStore.mjs';
 
-let linksFile = null, knownFile = null;
+let linksFile = null, knownFile = null, replacingFile = null;
+let replacing = {};      // keyOf(path) -> { path, at }: server files this computer is replacing right now
 let links = {};          // keyOf(localPath) -> link
 let known = {};          // keyOf(path) -> { sha, size, mtimeMs }
 let REACH_TIMEOUT_MS = 8_000;
@@ -42,13 +44,15 @@ const FORMAT = 1;          // record format; a newer app may write a higher one
 let newerFormat = false;   // records written by a newer app version: don't touch them
 let paused = false;        // operational switch: pause every server write (local saves continue)
 
-const keyOf = (p) => path.resolve(p).toLowerCase();
+const keyOf = pathKey; // case- and Unicode-insensitive (see safeWrite.pathKey)
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 /** Call once at startup with app.getPath('userData') (or a test folder). */
 export function initServerLinks(dir) {
   linksFile = path.join(dir, 'server-links.json');
   knownFile = path.join(dir, 'known-files.json');
+  replacingFile = path.join(dir, 'replacing.json');
+  try { replacing = JSON.parse(fs.readFileSync(replacingFile, 'utf8')) || {}; } catch { replacing = {}; }
   try {
     const raw = JSON.parse(fs.readFileSync(linksFile, 'utf8')) || {};
     if (raw.format && raw.format > FORMAT) { newerFormat = true; links = raw.links || {}; }
@@ -66,15 +70,103 @@ const persistLinks = () => (newerFormat
 export function setServerWritesPaused(v) { paused = !!v; }
 export const serverWritesPaused = () => paused;
 const NEWER = 'These saved records were made by a newer version of the app. Update this app before saving to the server.';
-let knownTimer = null;
-const persistKnown = () => { // batched: opening many files shouldn't write this file each time
-  clearTimeout(knownTimer);
-  knownTimer = setTimeout(() => {
-    const keys = Object.keys(known);
-    if (keys.length > 2000) for (const k of keys.sort((a, b) => known[a].at - known[b].at).slice(0, keys.length - 2000)) delete known[k];
-    safeWriteFile(knownFile, JSON.stringify(known));
-  }, 500);
+// Written straight away (a crash right after opening must not lose the record of which
+// version was opened). safeWriteFile coalesces back-to-back writes, so opening many files
+// still writes the file only a few times.
+const KNOWN_LIMIT = 5_000; // ~150 bytes each; past this the oldest go (their files then rely on version history)
+const persistKnown = () => {
+  const keys = Object.keys(known);
+  if (keys.length > KNOWN_LIMIT) for (const k of keys.sort((a, b) => known[a].at - known[b].at).slice(0, keys.length - KNOWN_LIMIT)) delete known[k];
+  return safeWriteFile(knownFile, JSON.stringify(known));
 };
+
+// ─── Replacing a server file ─────────────────────────────────────────────────
+// On a share the old file can be gone for a moment before the new one is in place (see
+// finishInterruptedReplace). This computer notes which file it is replacing, so that if it
+// crashes or loses the connection right then, a missing file is known to be its own doing
+// and is put back, instead of being reported as moved or deleted by someone.
+const persistReplacing = () => safeWriteFile(replacingFile, JSON.stringify(replacing));
+/** safeWriteFile for a server file (write lock held). */
+async function replaceServerFile(p, data, onProgress, fence) {
+  replacing[keyOf(p)] = { path: p, at: Date.now() };
+  await persistReplacing();
+  let r = await safeWriteFile(p, data, onProgress);
+  // Read back from the server and it isn't what was sent (e.g. the connection dropped part way):
+  // the lock is still ours, so write it again.
+  for (let i = 0; i < 2 && r.code === 'EVERIFY'; i++) r = await safeWriteFile(p, data, onProgress);
+  // What is there now was left by this save, whole or damaged (the lock is checked to be ours still).
+  const noteLeftover = async () => {
+    const now = await timeout(readFresh(p), REACH_TIMEOUT_MS * 4).catch(() => null);
+    if (!now) return;
+    try { await fence?.(); } catch { return; }
+    const bad = sha256(now), was = known[keyOf(p)]?.sha ?? findLink(p)?.serverSha;
+    if (bad === was) delete replacing[keyOf(p)]; else replacing[keyOf(p)] = { path: p, at: Date.now(), bad };
+    await persistReplacing();
+  };
+  if (r.code === 'EVERIFY') { await noteLeftover(); return r; } // stays waiting on this computer, then goes up over the damaged file
+  if (r.unknown && r.settled) {
+    // Timed out: the caller keeps the lock until the write has really ended; look then.
+    const settled = r.settled.then(async (how) => { await noteLeftover(); return how; });
+    r = Object.defineProperty({ ...r }, 'settled', { value: settled, enumerable: false });
+  }
+  // With the lock held, any other temp file for this report was left by a crash and is now out of
+  // date: remove it, so it can never be put back over something newer.
+  if (r.success) await cleanStaleTemps(p, 0);
+  // After a failure, only forget it once the file is seen to be there still.
+  const settled = r.success || (!r.unknown && await timeout(fs.promises.stat(p), REACH_TIMEOUT_MS).then(() => true, () => false));
+  if (settled) { delete replacing[keyOf(p)]; await persistReplacing(); }
+  return r;
+}
+/**
+ * `p` is missing from a reachable folder (write lock held). Returns
+ * 'restored' (an interrupted save was put in place), 'ours' (this computer was replacing it, so
+ * it may be written again), or null (someone moved or deleted it).
+ */
+async function explainMissing(p) {
+  const mine = !!replacing[keyOf(p)];
+  const buf = await finishInterruptedReplace(p);
+  if (!buf) return mine ? 'ours' : null;
+  if (mine) {
+    // Our own save: record it as the version we last saved.
+    const sha = sha256(buf);
+    known[keyOf(p)] = { sha, size: buf.length, mtimeMs: UNKNOWN_TIME, at: Date.now() };
+    const link = findLink(p);
+    if (link) { Object.assign(link, { serverSha: sha, serverSize: buf.length, serverMtimeMs: UNKNOWN_TIME }); await persistLinks(); }
+    delete replacing[keyOf(p)];
+    await persistReplacing();
+    await persistKnown();
+  }
+  return 'restored';
+}
+/** At startup and each catch-up pass: put back server files an interrupted save left missing. */
+export async function repairInterrupted() {
+  for (const { path: p } of Object.values(replacing)) {
+    await withFileLock(p, () => withServerWriteLock(p, async () => {
+      if (!replacing[keyOf(p)]) return {};
+      const state = await fileState(p);
+      if (state.reachable && state.exists) { if (replacing[keyOf(p)].bad) return {}; delete replacing[keyOf(p)]; await persistReplacing(); }
+      else if (state.reachable) await explainMissing(p);
+      return {};
+    })).catch(() => {});
+  }
+}
+/**
+ * Read a report to open it. If the file isn't there, another computer may be replacing it this
+ * moment, or a crash left it half replaced: wait for the write lock, put it back if needed,
+ * and look again.
+ */
+export async function readReport(p) {
+  try { return await readFresh(p); }
+  catch (err) {
+    if (err.code !== 'ENOENT' || !(await isNetworkPath(p).catch(() => false))) throw err;
+    const r = await withFileLock(p, () => withServerWriteLock(p, async () => {
+      if (!fs.existsSync(p)) await explainMissing(p);
+      return { buf: await readFresh(p).catch(() => null) };
+    }));
+    if (!r.buf) throw err;
+    return r.buf;
+  }
+}
 
 // ─── Per-file lock ───────────────────────────────────────────────────────────
 const chains = new Map();
@@ -101,18 +193,21 @@ export function findLink(p) {
 export const allLinks = () => Object.values(links);
 
 // ─── Known versions ──────────────────────────────────────────────────────────
-/** Remember the version of a file this laptop just opened or saved. */
-export async function noteFile(p, buf, stat) {
+// A file time is only recorded if it was read BEFORE the contents it's recorded with. Read
+// afterwards, it could belong to a newer version someone saved in between, and the next save
+// would take that version for the one opened here and replace it without a warning.
+// UNKNOWN_TIME makes the next check compare the contents instead.
+const UNKNOWN_TIME = 0;
+/** Remember the version of a file this laptop just opened (`buf`: the contents that were read). */
+export async function noteFile(p, buf) {
   try {
-    const st = stat || await fs.promises.stat(p);
-    known[keyOf(p)] = { sha: sha256(buf), size: st.size, mtimeMs: st.mtimeMs, at: Date.now() };
-    persistKnown();
+    known[keyOf(p)] = { sha: sha256(buf), size: buf.length, mtimeMs: UNKNOWN_TIME, at: Date.now() };
+    await persistKnown();
   } catch { /* best effort */ }
 }
-const noteWritten = async (p, result) => {
-  const st = await fs.promises.stat(p).catch(() => null);
-  known[keyOf(p)] = { sha: result.sha256, size: result.bytes, mtimeMs: st ? st.mtimeMs : result.mtimeMs, at: Date.now() };
-  persistKnown();
+const noteWritten = async (p, result) => { // result.mtimeMs: read before the read-back check
+  known[keyOf(p)] = { sha: result.sha256, size: result.bytes, mtimeMs: result.mtimeMs ?? UNKNOWN_TIME, at: Date.now() };
+  await persistKnown();
 };
 
 const timeout = (promise, ms) => {
@@ -132,20 +227,35 @@ async function fileState(p, expect) {
   } catch { return { reachable: false }; }
   let st;
   try { st = await timeout(fs.promises.stat(p), REACH_TIMEOUT_MS); }
-  catch (e) { return e.code === 'ENOENT' ? { reachable: true, exists: false } : { reachable: false }; }
+  catch (e) {
+    if (e.code !== 'ENOENT') return { reachable: false };
+    // Make sure: the folder's own list can be newer than a remembered "not there".
+    const names = await timeout(fs.promises.readdir(path.dirname(p)), REACH_TIMEOUT_MS).catch(() => null);
+    return !names || names.includes(path.basename(p)) ? { reachable: false } : { reachable: true, exists: false };
+  }
   if (!expect || !expect.sha) return { reachable: true, exists: true, changed: false };
-  if (st.size === expect.size && Math.abs(st.mtimeMs - expect.mtimeMs) < 2) return { reachable: true, exists: true, changed: false };
+  if (!(await needsUncachedRead(p)) && st.size === expect.size && Math.abs(st.mtimeMs - expect.mtimeMs) < 2) return { reachable: true, exists: true, changed: false };
   // Size or time differ: compare contents (a copy tool may only have touched the time).
   try {
-    const buf = await timeout(fs.promises.readFile(p), REACH_TIMEOUT_MS * 4);
+    const buf = await timeout(readFresh(p), REACH_TIMEOUT_MS * 4);
     const sha = sha256(buf);
-    return { reachable: true, exists: true, changed: sha !== expect.sha, sha, buf };
-  } catch { return { reachable: false }; }
+    // Contents damaged by this computer's own failed save aren't someone else's change.
+    const ownDamage = !!replacing[keyOf(p)]?.bad && replacing[keyOf(p)].bad === sha;
+    return { reachable: true, exists: true, changed: sha !== expect.sha && !ownDamage, sha, buf };
+  } catch (e) { return e.code === 'ENOENT' ? { reachable: true, exists: false } : { reachable: false }; }
 }
 /** Current contents' checksum (for "does the server already have exactly this version?"). */
 async function shaOf(p) {
-  try { return sha256(await timeout(fs.promises.readFile(p), REACH_TIMEOUT_MS * 4)); } catch { return null; }
+  try { return sha256(await timeout(readFresh(p), REACH_TIMEOUT_MS * 4)); } catch { return null; }
 }
+/**
+ * The server version a save is based on, recorded with every waiting save: it may go up later
+ * only if the server still has that version (If-Match travels with the request), whatever this
+ * computer has opened or saved since. null: no version known.
+ */
+export const baseVersionOf = (p) => findLink(p)?.serverSha ?? known[keyOf(p)]?.sha ?? null;
+/** A recorded base as an expected version (contents are always compared). */
+const expectBase = (sha) => (sha ? { sha, size: -1, mtimeMs: UNKNOWN_TIME } : undefined);
 const linkExpect = (link) => ({ sha: link.serverSha, size: link.serverSize, mtimeMs: link.serverMtimeMs });
 
 /** "name (label).ext", "name (label 2).ext", … — the first that doesn't exist. */
@@ -170,10 +280,9 @@ const stamp = () => {
 const OFFLINE_CODES = ['ENOENT', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNRESET', 'EIO'];
 
 async function remember(link, serverResult, localSha = undefined) {
-  const st = await fs.promises.stat(link.serverPath).catch(() => null);
   link.serverSha = serverResult.sha256;
   link.serverSize = serverResult.bytes;
-  link.serverMtimeMs = st ? st.mtimeMs : serverResult.mtimeMs;
+  link.serverMtimeMs = serverResult.mtimeMs ?? UNKNOWN_TIME; // never read here: see noteFile
   if (localSha) link.localSha = localSha;
   link.lastUploadAt = Date.now();
   links[keyOf(link.localPath)] = link;
@@ -187,21 +296,26 @@ async function remember(link, serverResult, localSha = undefined) {
  * server write lock. Used by saves, the background catch-up and conflict choices.
  * Returns { server: 'saved'|'unreachable'|'conflict'|'missing'|'error', ... }.
  */
-async function writeServer(link, data, { force, onProgress } = {}) {
+async function writeServer(link, data, { force, onProgress, base } = {}) {
   if (paused) return { server: 'unreachable', paused: true };
   if (newerFormat) return { server: 'error', error: NEWER };
+  const gate = await checkProtocol(link.serverPath);
+  if (!gate.ok) return { server: 'error', code: 'EPROTOCOL', error: gate.error };
   const dataSha = sha256(Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'));
   return withFileLock(link.serverPath, async () => {
     const locked = await withServerWriteLock(link.serverPath, async (fence) => {
-      const state = await fileState(link.serverPath, linkExpect(link));
+      let state = await fileState(link.serverPath, base ? expectBase(base) : linkExpect(link));
       if (!state.reachable) return { server: 'unreachable' };
-      if (!state.exists) return { server: 'missing' };
+      if (!state.exists) {
+        const why = await explainMissing(link.serverPath);
+        if (!why) return { server: 'missing' };
+        if (why === 'restored') state = await fileState(link.serverPath, linkExpect(link));
+      }
       let theirsKeptAs = null;
       if (state.changed) {
         // Server already has exactly this version (e.g. an earlier upload whose reply was lost).
         if (state.sha === dataSha) {
-          const st = await fs.promises.stat(link.serverPath);
-          await remember(link, { sha256: dataSha, bytes: st.size, mtimeMs: st.mtimeMs });
+          await remember(link, { sha256: dataSha, bytes: state.buf.length });
           return { server: 'saved', verified: true, alreadyThere: true };
         }
         if (!force) return { server: 'conflict' };
@@ -212,7 +326,7 @@ async function writeServer(link, data, { force, onProgress } = {}) {
         await versions.addVersion(link.serverPath, state.buf, 'their version (conflict)');
       }
       try { await fence(); } catch { return { server: 'unreachable', lockLost: true }; }
-      const server = await safeWriteFile(link.serverPath, data, onProgress);
+      const server = await replaceServerFile(link.serverPath, data, onProgress, fence);
       if (!server.success) {
         // Outcome unknown (timed out): keep the lock until the write has really ended.
         if (server.unknown) return { server: 'unreachable', unknown: true, holdUntil: server.settled };
@@ -267,8 +381,8 @@ export async function linkedSave(filePath, data, options = {}) {
   if (!link) return { linked: false };
   const base = { linked: true, serverPath: link.serverPath, localPath: link.localPath };
   // 1. Record the save first (journal). If that fails, nothing is replaced.
-  const staged = await recovery.savePending(link.serverPath, { ...(options.meta || {}), filePath: link.localPath, revision: sha256(Buffer.from(data, 'utf8')).slice(0, 16) }, data);
-  if (!staged?.success) return { ...base, local: { success: false, error: `Couldn’t record the save on this PC, so nothing was replaced: ${staged?.error || 'unknown error'}` }, server: 'skipped' };
+  const staged = await recovery.savePending(link.serverPath, { ...(options.meta || {}), baseSha: link.serverSha ?? null, filePath: link.localPath, revision: sha256(Buffer.from(data, 'utf8')).slice(0, 16) }, data);
+  if (!staged?.success) return { ...base, local: { success: false, error: `Couldn’t record the save on this computer, so nothing was replaced: ${staged?.error || 'unknown error'}` }, server: 'skipped' };
   // 2–3. Local copy.
   const local = await writeLocal(link, data);
   if (!local.success) return { ...base, local, server: 'skipped' };
@@ -284,17 +398,49 @@ export async function linkedSave(filePath, data, options = {}) {
  * Save straight to a file that has no link (opened from, or saved to, the server directly).
  * Stops with code 'ECONFLICT' if the file changed since this laptop last opened or saved it,
  * unless `force` (then their version is kept as a copy beside it).
+ *
+ * Optimistic concurrency, like HTTP If-Match (RFC 9110 §13.1.1): a save replaces the file
+ * only if it is still the version this computer opened or last saved. With no record of that
+ * version the save is not let through blind ("precondition required", RFC 6585 §3): it goes
+ * ahead only if the file is a version this computer itself saved (its version history);
+ * otherwise it stops with ECONFLICT + unknownBase and the user chooses.
  */
-export async function checkedWrite(filePath, data, { force, onProgress } = {}) {
+export async function checkedWrite(filePath, data, { force, onProgress, base } = {}) { // base: see baseVersionOf (waiting saves only)
   const network = await isNetworkPath(filePath).catch(() => false);
-  if (network && paused) return { success: false, code: 'EPAUSED', error: 'Saving to the server is paused (Settings). Your save is kept on this PC.' };
+  if (network && paused) return { success: false, code: 'EPAUSED', error: 'Saving to the server is paused (Settings). Your save is kept on this computer.' };
+  if (network) {
+    const gate = await checkProtocol(filePath);
+    if (!gate.ok) return { success: false, code: 'EPROTOCOL', error: gate.error };
+  }
   const dataSha = sha256(Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8'));
   const work = async (fence) => {
-    const expect = known[keyOf(filePath)];
+    let expect = base === undefined ? known[keyOf(filePath)] : expectBase(base);
     let theirsKeptAs = null;
-    const state = await fileState(filePath, expect);
+    let state = await fileState(filePath, expect);
+    let ownGap = false;
+    if (network && state.reachable && !state.exists) {
+      const why = await explainMissing(filePath);
+      if (why === 'restored') { expect = known[keyOf(filePath)] ?? expect; state = await fileState(filePath, expect); }
+      ownGap = why === 'ours';
+    }
     // A server file this laptop knew about is gone: never recreate it silently.
-    if (network && state.reachable && !state.exists && expect) return { success: false, code: 'EMISSING', error: 'The file is no longer in that server folder (moved, renamed or deleted).' };
+    if (network && state.reachable && !state.exists && expect && !ownGap) return { success: false, code: 'EMISSING', error: 'The file is no longer in that server folder (moved, renamed or deleted).' };
+    if (state.reachable && state.exists && !expect) {
+      // No record of the version this report was opened from.
+      let buf;
+      try { buf = await timeout(readFresh(filePath), REACH_TIMEOUT_MS * 4); }
+      catch { return { success: false, code: 'ETIMEDOUT', error: 'The file can’t be read right now, so it isn’t safe to replace it. It will be retried.' }; }
+      const sha = sha256(buf);
+      if (sha === dataSha) { await noteFile(filePath, buf); return { success: true, verified: true, alreadyThere: true, sha256: dataSha }; }
+      const ownDamage = replacing[keyOf(filePath)]?.bad === sha; // left by this computer's own failed save
+      if (!ownDamage && !(await versions.savedHere(filePath, sha))) {
+        if (!force) return { success: false, code: 'ECONFLICT', unknownBase: true, error: 'This computer has no record of which version of this file you opened, so it can’t tell whether someone else changed it.' };
+        theirsKeptAs = besideName(filePath, `other copy ${stamp()}`);
+        const kept = await safeWriteFile(theirsKeptAs, buf);
+        if (!kept.success) return { success: false, error: `Couldn’t keep a copy of the other version first: ${kept.error}` };
+        await versions.addVersion(filePath, buf, 'their version (conflict)');
+      }
+    }
     if (state.reachable && state.exists && state.changed) {
       if (state.sha === dataSha) { await noteFile(filePath, state.buf); return { success: true, verified: true, alreadyThere: true, sha256: dataSha }; }
       if (!force) return { success: false, code: 'ECONFLICT', error: 'Someone else changed this file since you opened it.' };
@@ -307,20 +453,40 @@ export async function checkedWrite(filePath, data, { force, onProgress } = {}) {
     const kept = await versions.keepCurrentBeforeReplace(filePath, expect?.sha);
     if (!kept.success) return { success: false, error: `${kept.error} Nothing was replaced.` };
     if (fence) { try { await fence(); } catch { return { success: false, code: 'ETIMEDOUT', error: 'Another computer took over the server file during the save. Try again.' }; } }
-    const r = await safeWriteFile(filePath, data, onProgress);
-    if (r.success) { await noteWritten(filePath, r); await versions.addVersion(filePath, data, 'save'); }
+    const r = network ? await replaceServerFile(filePath, data, onProgress, fence) : await safeWriteFile(filePath, data, onProgress);
+    if (r.success) {
+      await noteWritten(filePath, r);
+      if (base === undefined) await retireWaiting(filePath, dataSha);
+      await versions.addVersion(filePath, data, 'save');
+    }
     else if (r.unknown) Object.defineProperty(r, 'holdUntil', { value: r.settled, enumerable: true, configurable: true });
     return { ...r, theirsKeptAs };
   };
+  // The write lock runs for every save, not only ones recognised as on the server: a share
+  // this computer doesn't recognise (or a synced folder) is protected the same way.
   return withFileLock(filePath, async () => {
-    if (!network) return work(null);
     const locked = await withServerWriteLock(filePath, work);
-    if (locked.offline) return { success: false, code: 'ENOENT', error: 'The folder is not available — check the server/VPN connection or that the folder still exists.' };
+    if (locked.offline) return { success: false, code: 'ENOENT', error: network ? 'The folder is not available — check the server/VPN connection or that the folder still exists.' : 'That folder no longer exists or can’t be reached. Save to another folder.' };
     if (locked.busy) return { success: false, code: 'EBUSY', error: `${locked.holder?.user ? locked.holder.user + ' is' : 'Someone else is'} saving this file right now. It will be retried.` };
     if (locked.unavailable) return { success: false, code: 'EACCES', error: locked.error };
     const { holdUntil, ...rest } = locked;
     return rest;
   });
+}
+
+/**
+ * The user's newer choice or save replaces an older save still waiting for this file: keep the
+ * waiting one in version history, then take it off the queue so it can't go up later. If it
+ * can't be kept it stays queued (its recorded base stops it from overwriting anything).
+ */
+async function retireWaiting(serverPath, keptSha = null) {
+  const waiting = await recovery.readPending(serverPath);
+  if (!waiting) return;
+  if (sha256(Buffer.from(waiting.payload, 'utf8')) !== keptSha) {
+    const v = await versions.addVersion(serverPath, waiting.payload, 'waiting copy');
+    if (!v.success) return;
+  }
+  await recovery.clearPendingIf(serverPath, waiting.meta.savedAt);
 }
 
 /** "Use theirs" for a file without a link: keep mine as a copy beside it, return theirs. */
@@ -330,7 +496,7 @@ export async function adoptDirect(filePath, myData) {
     mineKeptAs = besideName(filePath, `my copy ${stamp()}`);
     const r = await safeWriteFile(mineKeptAs, myData);
     if (!r.success) {
-      // The server folder may not accept it; keep mine on this PC instead.
+      // The server folder may not accept it; keep mine on this computer instead.
       const local = path.join(path.dirname(knownFile), 'Kept copies', path.basename(mineKeptAs));
       fs.mkdirSync(path.dirname(local), { recursive: true });
       const r2 = await safeWriteFile(local, myData);
@@ -339,8 +505,9 @@ export async function adoptDirect(filePath, myData) {
     }
   }
   let theirs;
-  try { theirs = await timeout(fs.promises.readFile(filePath), REACH_TIMEOUT_MS * 4); }
+  try { theirs = await timeout(readFresh(filePath), REACH_TIMEOUT_MS * 4); }
   catch { return { success: false, error: 'The server copy can’t be read right now.' }; }
+  if (myData != null) await retireWaiting(filePath, sha256(Buffer.from(myData, 'utf8')));
   await noteFile(filePath, theirs);
   return { success: true, data: theirs.toString('utf8'), mineKeptAs, localPath: filePath };
 }
@@ -361,7 +528,11 @@ export async function moveToServer(localPath, targetPath, data, mode, onProgress
     if (!dir.isDirectory()) throw new Error();
   } catch { return { success: false, unreachable: true, error: 'The server folder can’t be reached. Connect to the network and try again.' }; }
   if (serverPath.length > 250) return { success: false, error: 'That folder path is too long for Windows. Pick a folder nearer the top of the share, or shorten the file name.' };
-  if (/[<>:"|?*]/.test(path.basename(serverPath))) return { success: false, error: 'The file name has characters Windows doesn’t allow (< > : " | ? *).' };
+  // Every computer must be able to open it, whichever one saves it (names and the path as Windows sees it).
+  const portable = await portablePathProblem(targetPath);
+  if (portable) return { success: false, error: portable };
+  const gate = await checkProtocol(targetPath);
+  if (!gate.ok) return { success: false, error: gate.error };
 
   let finalTarget = serverPath;
   if (fs.existsSync(targetPath)) {
@@ -375,7 +546,7 @@ export async function moveToServer(localPath, targetPath, data, mode, onProgress
   if (!local.success) return { success: false, error: local.error };
   await versions.addVersion(localPath, data, 'save');
   const staged = await recovery.savePending(finalTarget, { move: true, localPath: path.resolve(localPath), filePath: path.resolve(localPath), title: path.basename(localPath), revision: dataSha.slice(0, 16) }, data);
-  if (!staged?.success) return { success: false, error: `Couldn’t record the move on this PC first: ${staged?.error}` };
+  if (!staged?.success) return { success: false, error: `Couldn’t record the move on this computer first: ${staged?.error}` };
 
   const published = await withFileLock(finalTarget, async () => {
     const locked = await withServerWriteLock(finalTarget, async (fence) => {
@@ -411,18 +582,18 @@ export async function moveToServer(localPath, targetPath, data, mode, onProgress
 /** Link a local copy to its (already published and verified) server file. */
 async function activateLink(localPath, serverPath, localSha) {
   const st = await fs.promises.stat(serverPath);
-  const buf = await fs.promises.readFile(serverPath);
+  const buf = await readFresh(serverPath);
   const link = { id: crypto.randomUUID(), localPath: path.resolve(localPath), serverPath, gen: 1 };
   await remember(link, { sha256: sha256(buf), bytes: st.size, mtimeMs: st.mtimeMs }, localSha);
 }
 
 /**
- * "Keep a copy on this PC": for a report saved straight to the server, write a local copy
+ * "Keep a copy on this computer": for a report saved straight to the server, write a local copy
  * and link it, so it can be opened and edited offline. The server file stays the main copy.
  */
 export async function createLocalCopy(serverPath, localPath, data) {
   if (newerFormat) return { success: false, error: NEWER };
-  if (keyOf(serverPath) === keyOf(localPath)) return { success: false, error: 'Pick a folder on this PC, not the server.' };
+  if (keyOf(serverPath) === keyOf(localPath)) return { success: false, error: 'Pick a folder on this computer, not the server.' };
   const local = await safeWriteFile(localPath, data);
   if (!local.success) return { success: false, error: local.error };
   await versions.addVersion(localPath, data, 'save');
@@ -431,7 +602,7 @@ export async function createLocalCopy(serverPath, localPath, data) {
   return { success: true, localPath: path.resolve(localPath) };
 }
 
-/** "Keep on this PC only": forget the link (both files stay as they are). */
+/** "Keep on this computer only": forget the link (both files stay as they are). */
 export async function unlink(filePath) {
   const link = findLink(filePath);
   if (!link) return { success: true };
@@ -464,12 +635,12 @@ export async function adoptServerVersion(filePath, myData) {
     if (!r.success) return { success: false, error: r.error };
   }
   let theirs;
-  try { theirs = await timeout(fs.promises.readFile(link.serverPath), REACH_TIMEOUT_MS * 4); }
+  try { theirs = await timeout(readFresh(link.serverPath), REACH_TIMEOUT_MS * 4); }
   catch { return { success: false, error: 'The server copy can’t be read right now.' }; }
+  if (myData != null) await retireWaiting(link.serverPath, sha256(Buffer.from(myData, 'utf8')));
   const local = await writeLocal(link, theirs);
   if (!local.success) return { success: false, error: local.error };
-  const st = await fs.promises.stat(link.serverPath);
-  await remember(link, { sha256: sha256(theirs), bytes: theirs.length, mtimeMs: st.mtimeMs }, local.sha256);
+  await remember(link, { sha256: sha256(theirs), bytes: theirs.length }, local.sha256);
   return { success: true, data: theirs.toString('utf8'), mineKeptAs, localPath: link.localPath };
 }
 
@@ -516,13 +687,15 @@ export async function reconnectLocalCopy(oldLocalPath, newLocalPath) {
 export async function finishWaitingSave(targetPath, payload, meta = {}) {
   const link = findLink(targetPath);
   if (link && keyOf(link.serverPath) === keyOf(targetPath)) {
+    // The link has moved on since this save was made ("Use theirs", or a newer save): not ours to apply.
+    if (meta.baseSha && link.serverSha !== meta.baseSha && link.serverSha !== sha256(Buffer.from(payload, 'utf8'))) return 'conflict';
     // An interrupted save may not have reached the local copy: bring it up to date first.
     const localSha = await shaOf(link.localPath);
     if (localSha !== sha256(Buffer.from(payload, 'utf8'))) {
       const w = await writeLocal(link, payload);
       if (!w.success) return 'error';
     }
-    return (await writeServer(link, payload)).server;
+    return (await writeServer(link, payload, { base: meta.baseSha })).server;
   }
   if (meta.move) {
     // A move that crashed before its link was made: publish if needed, then link (no duplicate).
@@ -536,7 +709,7 @@ export async function finishWaitingSave(targetPath, payload, meta = {}) {
     return r.success ? 'saved' : r.unreachable ? 'unreachable' : 'error';
   }
   // No link: a file saved straight to the server.
-  const r = await checkedWrite(targetPath, payload);
+  const r = await checkedWrite(targetPath, payload, { base: meta.baseSha });
   if (r.success) return 'saved';
   if (r.code === 'ECONFLICT') return 'conflict';
   if (r.code === 'EBUSY' || r.unknown || OFFLINE_CODES.includes(r.code)) return 'unreachable';

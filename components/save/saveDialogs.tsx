@@ -25,7 +25,7 @@ const when = (t: number) => {
 };
 const fileName = (p: string | null) => (p ? p.split(/[\\/]/).pop() || p : null);
 
-// ─── Newer copy waiting on this PC ───────────────────────────────────────────
+// ─── Newer copy waiting on this computer ───────────────────────────────────────────
 export type PendingChoice = 'newer' | 'server' | 'discard';
 let showPending: ((meta: StoredCopyMeta, done: (c: PendingChoice) => void) => void) | null = null;
 export const askPendingCopy = (meta: StoredCopyMeta): Promise<PendingChoice> =>
@@ -39,13 +39,13 @@ const PendingCopyDialog: React.FC = () => {
     return (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[300]" role="dialog" aria-modal="true">
             <div className="bg-white dark:bg-[#1c1c1e] p-6 rounded-xl shadow-2xl max-w-lg w-full mx-4">
-                <h3 className="text-base font-semibold text-gray-800 dark:text-white mb-2">A newer copy is waiting on this PC</h3>
+                <h3 className="text-base font-semibold text-gray-800 dark:text-white mb-2">A newer copy is waiting on this computer</h3>
                 <p className="text-sm text-gray-600 dark:text-gray-300 mb-1">
-                    <span className="font-medium">{req.meta.title || fileName(req.meta.filePath)}</span> was saved on this PC at {when(req.meta.savedAt)}, while the server couldn’t be reached. That save hasn’t reached the server yet.
+                    <span className="font-medium">{req.meta.title || fileName(req.meta.filePath)}</span> was saved on this computer at {when(req.meta.savedAt)}, while the server couldn’t be reached. That save hasn’t reached the server yet.
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mb-5">Open the newer copy and press Save to put it on the server.</p>
                 <div className="flex flex-wrap justify-end gap-2">
-                    <button onClick={() => pick('discard')} className="px-4 py-2 text-sm border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 font-semibold rounded-lg">Discard the PC copy</button>
+                    <button onClick={() => pick('discard')} className="px-4 py-2 text-sm border border-red-300 dark:border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 font-semibold rounded-lg">Discard the copy on this computer</button>
                     <button onClick={() => pick('server')} className="px-4 py-2 text-sm bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-white font-semibold rounded-lg">Open server version</button>
                     <button autoFocus onClick={() => pick('newer')} className="px-4 py-2 text-sm bg-[#007D8C] hover:bg-[#006b7a] text-white font-semibold rounded-lg">Open newer copy</button>
                 </div>
@@ -92,22 +92,24 @@ const ChoiceDialog: React.FC = () => {
     );
 };
 
-export const askServerChanged = (serverPath: string) => askChoice<'mine' | 'theirs' | 'later'>(
-    'Someone else changed the server copy',
-    <>The copy on the server (<span className="font-medium">{fileName(serverPath)}</span>) was changed since you last saved or opened it — maybe a reviewer edited it. Your changes are saved on this PC. Which version should the server keep?</>,
+export const askServerChanged = (serverPath: string, unknownBase = false) => askChoice<'mine' | 'theirs' | 'later'>(
+    unknownBase ? 'Which version should be kept?' : 'Someone else changed the server copy',
+    unknownBase
+        ? <>This computer has no record of which version of <span className="font-medium">{fileName(serverPath)}</span> you opened, so it can’t tell whether someone else changed the file since. Your changes are saved on this computer. Which version should the file keep?</>
+        : <>The copy on the server (<span className="font-medium">{fileName(serverPath)}</span>) was changed since you last saved or opened it — maybe a reviewer edited it. Your changes are saved on this computer. Which version should the server keep?</>,
     [
         { id: 'later', label: 'Decide later' },
         { id: 'theirs', label: 'Use theirs', kind: 'plain' },
         { id: 'mine', label: 'Keep mine', kind: 'primary' },
     ],
-    'Nothing is lost either way: “Keep mine” saves their version as a copy beside it on the server; “Use theirs” opens their version and keeps yours as a copy on this PC.',
+    'Nothing is lost either way: “Keep mine” saves their version as a copy beside it on the server; “Use theirs” opens their version and keeps yours as a copy on this computer.',
 );
 export const askServerMissing = (serverPath: string) => askChoice<'relocate' | 'local' | 'later'>(
     'The server file isn’t there any more',
-    <>This report’s server copy (<span className="font-medium break-all">{serverPath}</span>) was moved, renamed or deleted. Your changes are saved on this PC. The app won’t recreate it in the old place.</>,
+    <>This report’s server copy (<span className="font-medium break-all">{serverPath}</span>) was moved, renamed or deleted. Your changes are saved on this computer. The app won’t recreate it in the old place.</>,
     [
         { id: 'later', label: 'Decide later' },
-        { id: 'local', label: 'Keep on this PC only' },
+        { id: 'local', label: 'Keep on this computer only' },
         { id: 'relocate', label: 'Choose new server location…', kind: 'primary' },
     ],
 );
@@ -125,12 +127,12 @@ export const askNameTaken = (name: string, sameReport: boolean) => askChoice<'ke
 );
 export const askServerNewer = (serverPath: string) => askChoice<'open' | 'keep'>(
     'The server has a newer version',
-    <>The copy on the server (<span className="font-medium">{fileName(serverPath)}</span>) was changed since this PC last saved it, and this PC’s copy hasn’t changed since. Open the newer version?</>,
+    <>The copy on the server (<span className="font-medium">{fileName(serverPath)}</span>) was changed since this computer last saved it, and this computer’s copy hasn’t changed since. Open the newer version?</>,
     [
-        { id: 'keep', label: 'Keep this PC’s version' },
+        { id: 'keep', label: 'Keep this computer’s version' },
         { id: 'open', label: 'Open newer version', kind: 'primary' },
     ],
-    'If you keep this PC’s version, you’ll be asked which to keep when you next save.',
+    'If you keep this computer’s version, you’ll be asked which to keep when you next save.',
 );
 
 // ─── Version history ─────────────────────────────────────────────────────────
@@ -140,7 +142,7 @@ let showVersions: ((items: VersionItem[], done: (id: string | null) => void) => 
 export const askVersion = (items: VersionItem[]): Promise<string | null> =>
     new Promise(resolve => { if (showVersions) showVersions(items, resolve); else resolve(null); });
 const size = (b: number) => (b > 1_000_000 ? `${(b / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1000))} KB`);
-const reasonLabel = (r?: string) => (r === 'before replace' ? 'before it was replaced' : r === 'their version (conflict)' ? 'their version (conflict)' : 'saved');
+const reasonLabel = (r?: string) => (r === 'before replace' ? 'before it was replaced' : r === 'waiting copy' ? 'was waiting for the server' : r === 'their version (conflict)' ? 'their version (conflict)' : 'saved');
 const VersionDialog: React.FC = () => {
     const [req, setReq] = useState<{ items: VersionItem[]; done: (id: string | null) => void } | null>(null);
     useEffect(() => { showVersions = (items, done) => setReq({ items, done }); return () => { showVersions = null; }; }, []);
@@ -150,7 +152,7 @@ const VersionDialog: React.FC = () => {
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[300]" role="dialog" aria-modal="true">
             <div className="bg-white dark:bg-[#1c1c1e] p-6 rounded-xl shadow-2xl max-w-lg w-full mx-4">
                 <h3 className="text-base font-semibold text-gray-800 dark:text-white mb-1">Version history</h3>
-                <p className="text-sm text-gray-600 dark:text-gray-300 mb-3">Earlier versions kept on this PC. Opening one doesn’t change anything until you press Save — and the version it replaces stays here.</p>
+                <p className="text-sm text-gray-600 dark:text-gray-300 mb-3">Earlier versions kept on this computer. Opening one doesn’t change anything until you press Save — and the version it replaces stays here.</p>
                 {req.items.length === 0
                     ? <p className="text-sm text-gray-500 dark:text-gray-400 py-4">No earlier versions yet. They’re kept from the next save on.</p>
                     : (

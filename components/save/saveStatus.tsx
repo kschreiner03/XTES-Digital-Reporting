@@ -20,7 +20,7 @@ export interface SaveDoc {
 
 export interface SaveState {
     doc: SaveDoc | null;
-    /** held = couldn't reach the server, so the save is kept safely on this PC until it can. */
+    /** held = couldn't reach the server, so the save is kept safely on this computer until it can. */
     /** attention = needs a choice (server copy changed, or server file missing). */
     phase: 'idle' | 'saving' | 'saved' | 'held' | 'failed' | 'attention';
     pct: number;
@@ -104,12 +104,12 @@ export const saveStatus = {
             nextRetryAt: info.nextRetryAt, retry: info.retry, alertOpen: state.alertOpen || info.alert,
         });
     },
-    /** The server couldn't be reached, but the save is kept safely on this PC. */
+    /** The server couldn't be reached, but the save is kept safely on this computer. */
     held(id: number, info: { retry: () => void; nextRetryAt: number | null }) {
         if (state.doc?.id !== id) return;
         set({ phase: 'held', stage: null, error: null, nextRetryAt: info.nextRetryAt, retry: info.retry, alertOpen: false, lastSavedAt: new Date(), verified: false });
     },
-    /** Saved on this PC, but the server copy needs a decision before it can be updated. */
+    /** Saved on this computer, but the server copy needs a decision before it can be updated. */
     needsAttention(id: number, attention: { message: string; action: string; resolve: () => void }) {
         if (state.doc?.id !== id) return;
         set({ phase: 'attention', stage: null, attention, lastSavedAt: new Date(), alertOpen: false, nextRetryAt: null, retry: null });
@@ -126,7 +126,7 @@ export const saveStatus = {
 const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
 const folderOf = (p: string) => { const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')); return i > 0 ? p.slice(0, i) : ''; };
 const timeOf = (d: Date) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const where = (s: SaveState) => (s.network ? 'server' : 'this PC');
+const where = (s: SaveState) => (s.network ? 'server' : 'this computer');
 
 function useSecondsUntil(t: number | null) {
     const [, tick] = useState(0);
@@ -165,14 +165,14 @@ export const SaveStatusBar: React.FC = () => {
     } else if (s.phase === 'held' && !doc.dirty) {
         right = (
             <span className="flex items-center gap-2 text-gray-600 dark:text-gray-300">
-                <span><span className="text-[#007D8C]">✓</span> Saved on this PC · waiting to upload{secs != null ? ` (next try in ${secs}s)` : ''}</span>
+                <span><span className="text-[#007D8C]">✓</span> Saved on this computer · waiting to upload{secs != null ? ` (next try in ${secs}s)` : ''}</span>
                 {s.retry && <button onClick={() => s.retry?.()} className="underline hover:no-underline font-medium">Try now</button>}
             </span>
         );
     } else if (s.phase === 'failed') {
         right = (
             <span className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
-                <span>⚠ Save failed ({s.network || doc.serverPath ? 'server' : 'this PC'}) · last saved {s.lastSavedAt ? timeOf(s.lastSavedAt) : 'never'}{secs != null ? ` · retrying in ${secs}s` : ''}</span>
+                <span>⚠ Save failed ({s.network || doc.serverPath ? 'server' : 'this computer'}) · last saved {s.lastSavedAt ? timeOf(s.lastSavedAt) : 'never'}{secs != null ? ` · retrying in ${secs}s` : ''}</span>
                 {s.retry && <button onClick={() => s.retry?.()} className="underline hover:no-underline font-medium">Retry now</button>}
             </span>
         );
@@ -184,8 +184,8 @@ export const SaveStatusBar: React.FC = () => {
         right = (
             <span className="text-gray-600 dark:text-gray-300">
                 <span className="text-green-600 dark:text-green-500">✓</span> {s.network || doc.serverPath
-                    ? <>Server copy {s.verified ? 'verified' : 'saved'} at {timeOf(s.lastSavedAt)}{doc.serverPath ? ' · copy on this PC saved' : ''}</>
-                    : <>Saved on this PC · {timeOf(s.lastSavedAt)}{s.verified ? ' · verified' : ''}</>}
+                    ? <>Server copy {s.verified ? 'verified' : 'saved'} at {timeOf(s.lastSavedAt)}{doc.serverPath ? ' · copy on this computer saved' : ''}</>
+                    : <>Saved on this computer · {timeOf(s.lastSavedAt)}{s.verified ? ' · verified' : ''}</>}
             </span>
         );
     } else {
@@ -197,7 +197,7 @@ export const SaveStatusBar: React.FC = () => {
             <span className="min-w-0 truncate text-gray-500 dark:text-gray-400" title={doc.serverPath ? `Server: ${doc.serverPath}\nLocal copy: ${doc.path}` : doc.path || undefined}>
                 <span className="font-medium text-gray-700 dark:text-gray-200">{doc.path ? fileName(doc.path) : `Untitled ${doc.label}`}</span>
                 {doc.serverPath
-                    ? <span> — on server: {doc.serverPath} <span className="opacity-75">(local copy on this PC)</span></span>
+                    ? <span> — on server: {doc.serverPath} <span className="opacity-75">(local copy on this computer)</span></span>
                     : doc.path && folderOf(doc.path) && <span> — {folderOf(doc.path)}</span>}
             </span>
             <span className="shrink-0">{right}</span>
@@ -236,7 +236,7 @@ export const SaveAlert: React.FC = () => {
 
 /**
  * Shown in Export PDF / Package Project when the report's server copy is behind
- * (its latest save is waiting on this PC, or needs a choice).
+ * (its latest save is waiting on this computer, or needs a choice).
  */
 export const ServerBehindNotice: React.FC<{ className?: string }> = ({ className = '' }) => {
     const s = useSaveState();
@@ -244,7 +244,7 @@ export const ServerBehindNotice: React.FC<{ className?: string }> = ({ className
     if (!behind) return null;
     return (
         <div role="note" className={`text-xs rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 px-3 py-2 ${className}`}>
-            The copy on the server is older than this report — its latest save {s.phase === 'held' ? 'is waiting on this PC and will reach the server when it can be reached' : 'needs your choice (see the status bar)'}. Anyone opening the server copy won’t see these changes yet.
+            The copy on the server is older than this report — its latest save {s.phase === 'held' ? 'is waiting on this computer and will reach the server when it can be reached' : 'needs your choice (see the status bar)'}. Anyone opening the server copy won’t see these changes yet.
         </div>
     );
 };

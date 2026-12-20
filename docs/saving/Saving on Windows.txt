@@ -1,0 +1,314 @@
+X-TES DIGITAL REPORTING — HOW SAVING WORKS ON WINDOWS
+=====================================================
+
+Applies to: version 1.1.7-beta and later.
+Other note: "Saving on Mac.txt" (same folder).
+
+This note is in layers. Read as far as you need:
+
+  Part 1  The short version ............................. everyone
+  Part 2  What happens when you press Save .............. anyone curious
+  Part 3  Working with the office server ................ anyone who saves to S: / the share
+  Part 4  Messages you might see and what to do ......... everyone
+  Part 5  Where things are kept on this PC .............. support / IT
+  Part 6  Technical detail .............................. IT / developers
+  Part 7  Windows and Mac on the same server ............ IT / developers
+
+
+-------------------------------------------------------------------------------
+PART 1 — THE SHORT VERSION
+-------------------------------------------------------------------------------
+
+  * Save often. Every save is checked: the app reads the file back after writing
+    it and only says "Saved" if it matches exactly.
+
+  * If the server can't be reached (no VPN, no Wi-Fi), your save is kept safely on
+    this PC and goes up to the server by itself once you're connected again.
+
+  * The app never quietly overwrites someone else's work. If the file on the
+    server changed since you opened it, the app stops and asks which version to
+    keep. Whatever you pick, the other version is kept too.
+
+  * Old versions are kept: the last 10 saves, plus one per day for 30 days.
+    Open them from the report's menu: "Version history…".
+
+  * If the app or the PC crashes, your recent typing is recovered the next time
+    you open the app (AutoRecover, every few seconds while you type).
+
+  * Keep this app up to date. Everyone saving to the same server must use a
+    version that follows the same rules (see Part 3, "Keep the app updated").
+
+  * Don't edit report files with other programs, and don't copy over a report on
+    the server in File Explorer while someone has it open in the app.
+
+
+-------------------------------------------------------------------------------
+PART 2 — WHAT HAPPENS WHEN YOU PRESS SAVE
+-------------------------------------------------------------------------------
+
+Saving is built so that a report on disk is always either the complete old
+version or the complete new version — never half of one, never empty.
+
+  1. The report is checked first: its structure, and that every photo it refers
+     to is actually inside the file. A broken report is not written; your work
+     stays open on screen and you're told why.
+
+  2. The save is written down on this PC before anything is replaced (a
+     "journal"). If the power goes out a moment later, the app finishes the save
+     the next time it starts.
+
+  3. The version about to be replaced is put in version history.
+
+  4. The new version is written to a temporary file next to the report, pushed
+     all the way to the disk, and then swapped in place of the old file in one
+     step. The temporary file ends in ".saving"; you may glimpse it in File
+     Explorer during a save. Leftovers from a crash are cleaned up later.
+
+  5. The file is read back and compared with what was meant to be saved (a
+     SHA-256 checksum: a fingerprint that changes if even one character
+     differs). Only if they match does the app say "Saved".
+
+While you type, AutoRecover also keeps a snapshot on this PC: 8 seconds after you
+stop typing, and at least once a minute while you keep going. That's only for
+crash recovery; it doesn't replace pressing Save.
+
+
+-------------------------------------------------------------------------------
+PART 3 — WORKING WITH THE OFFICE SERVER
+-------------------------------------------------------------------------------
+
+Two ways to have a report on the server
+---------------------------------------
+  a) "Move to server…" (in the report's menu). The report is copied to the
+     server folder you choose, and the copy on this PC stays linked to it. You
+     keep working on the PC copy; every save updates both. This is the best way
+     for field work: it works offline, and catches up when you reconnect.
+
+  b) Save As straight into a server folder (S:\… or \\server\share\…). The file
+     on the server is the only copy. The app can offer "Keep a copy on this computer"
+     afterwards for offline work.
+
+Saving when you're offline
+--------------------------
+The PC copy is always saved first. If the server can't be reached, the save
+waits on this PC ("Waiting to upload"). The app retries by itself after 30 s,
+1, 2 and 5 minutes, then every 10 minutes, until it gets through. The home
+screen shows how many reports are waiting, and you're warned before exporting a
+report that hasn't reached the server yet.
+
+When someone else changed the file
+----------------------------------
+Before replacing a file on the server, the app checks it is still the version
+you opened or last saved. If someone else saved it in between, you're asked:
+
+  Keep mine     Your version goes on the server. Theirs is kept beside it as
+                "name (server copy <date time>).dfr" and in version history.
+  Use theirs    Their version is opened. Yours is kept as a copy
+                ("name (my copy <date time>).dfr").
+  Decide later  Your version stays safe on this PC; the status bar reminds you.
+
+Sometimes the app can't tell whether someone else changed the file, because
+this PC has no record of which version you opened (for example the first time
+you save an older report after updating from version 1.1.6). Then you see
+"Which version should be kept?" with the same choices. It's asked once; after
+that the app knows.
+
+Someone else has it open (IOGC audits)
+--------------------------------------
+While an IOGC audit is open, a small hidden file "~$<name>.lock" sits next to
+it saying who has it open and on which computer. Anyone else opening it is told,
+and can open it read-only or edit anyway. If a computer crashed, its notice
+stops counting after a while (up to about 13 minutes).
+
+When the server file has gone
+-----------------------------
+If the report was moved, renamed or deleted on the server, the app won't
+recreate it in the old place. You choose: a new server location, keep it on this
+PC only, or decide later.
+
+Pausing server saves
+--------------------
+Settings → "Saving to the Server" can pause every write to the server (for
+example during server maintenance). Saves on this PC continue and go up when
+you turn it back on.
+
+Keep the app updated
+--------------------
+Every computer saving to the same server must follow the same rules. The top of
+each shared folder holds a small file, ".xtes-save-protocol.json", saying the
+lowest rule version allowed to save there. If your app is too old for it, saving
+to the server stops with a message to update; your work is kept on this PC and
+goes up after updating. The app checks for updates when it starts and every
+hour — restart it to install one.
+
+Beta version: it does not update itself. Get each new beta from whoever sent you
+the last one. It also keeps its own data folder (see Part 5).
+
+IMPORTANT: version 1.1.6 and older don't know these rules at all and can't be
+stopped by them. Everyone must update before saving to a shared folder that
+newer versions also use.
+
+
+-------------------------------------------------------------------------------
+PART 4 — MESSAGES YOU MIGHT SEE AND WHAT TO DO
+-------------------------------------------------------------------------------
+
+  "Saved" / "Saved to the server"
+      Written and read back correctly. Nothing to do.
+
+  "Waiting to upload" / "N reports waiting for the server"
+      Saved on this PC; the server wasn't reachable. Connect (VPN / network);
+      it goes up by itself.
+
+  "Someone else changed the server copy"  /  "Which version should be kept?"
+      See Part 3. Nothing is lost whichever you pick.
+
+  "<name> is saving this file right now. It will be retried."
+      Another computer is in the middle of saving the same file (seconds).
+      Nothing to do.
+
+  "The server file isn't there any more"
+      Someone moved, renamed or deleted it. Choose a new location, or keep it on
+      this PC.
+
+  "This shared folder needs a newer version of X-TES Digital Reporting"
+      Restart the app to install the update, or ask for the latest installer.
+      Your work is safe on this PC.
+
+  "The file name has characters Windows doesn't allow" / "path is too long"
+      Pick a shorter name or a folder nearer the top of the share. (These rules
+      are checked on every computer, so Mac users can't create names Windows
+      can't open.)
+
+  "That is a hidden helper file a Mac leaves on shared folders"
+      You opened a "._name" file. Open the file without "._" instead.
+
+  "Saving to the server is paused (Settings)"
+      Someone turned the pause on; turn it off in Settings when the server is
+      ready.
+
+Something still wrong? Use Help → "Create Problem Report…" to send the details
+to support. (The save log itself holds no report contents or file names.)
+
+
+-------------------------------------------------------------------------------
+PART 5 — WHERE THINGS ARE KEPT ON THIS PC
+-------------------------------------------------------------------------------
+
+All in the app's data folder:  %APPDATA%\X-TES Digital Reporting\
+(paste that into the File Explorer address bar)
+
+  Versions\                Version history (one folder per report).
+  AutoRecover\             Crash-recovery snapshots.
+  PendingSaves\            Saves waiting for the server (the journal).
+  Kept copies\             Your version, when you chose "Use theirs" and the
+                           server folder wouldn't take a copy.
+  server-links.json        Which PC copy is linked to which server file.
+  known-files.json         Which version of each file this PC last opened or
+                           saved (used by the "someone else changed it" check).
+  replacing.json           Server files this PC is replacing right now, so a save cut
+                           off part way can be put right. Normally empty.
+  server-writes-paused     Present only while server saves are paused.
+  logs\save-log.txt        Save log: outcomes and timings, short report codes,
+                           no paths or contents.
+  logs\crash.log           Crash notes.
+
+The beta uses its own folder, "X-TES Digital Reporting (BETA)", beside this one.
+Don't edit these by hand. Deleting them loses history and waiting saves.
+
+On the server, next to reports, you may see:
+  ~$<name>.lock            "Open on another computer" notice (IOGC). Hidden.
+  ~$<name>.writing         Present for a few seconds while a save runs.
+  <name>.<numbers>.saving  Temporary file during a save.
+  .xtes-save-protocol.json (top of the share) Rule version for this share.
+  ._<name>                 Made by Macs, not by this app. Harmless.
+
+
+-------------------------------------------------------------------------------
+PART 6 — TECHNICAL DETAIL (IT / DEVELOPERS)
+-------------------------------------------------------------------------------
+
+Code: safeWrite.mjs, serverLinks.mjs, fileLock.mjs, protocolGate.mjs,
+catchUp.mjs, recoveryStore.mjs, versions.mjs (main process);
+components/save/* (editors). Status of every item: docs/move-to-server-status.md.
+
+Each part follows an established protocol:
+
+  Atomic replace ........... temp file + flush + rename (atomically library;
+                             MoveFileEx on Windows), then SHA-256
+                             read-back. No in-place fallback for reports.
+                             Timeout: 45 s + 2 s per MB.
+  Journal .................. write-ahead record (PendingSaves) before the local
+                             file is replaced; finished at next start.
+  Conflict check ........... optimistic concurrency, like HTTP If-Match
+                             (RFC 9110 §13.1.1): replace only if the file is
+                             still the version recorded at open/save (SHA-256,
+                             size, mtime). No record → "precondition required"
+                             (RFC 6585 §3): allowed only if the file is a version
+                             this PC saved (version history), else the user
+                             chooses. The record is on disk before the report
+                             is shown.
+  Write lock ............... "~$name.writing", created with exclusive create on
+                             the share (O_EXCL / CREATE_NEW over SMB). Held from
+                             reading the server version through backup, replace,
+                             read-back and recording. Renewed every 10 s; a lease
+                             of 60 s. Fencing check before publishing.
+  Lease timing ............. leases (Gray & Cheriton, 1989): a lock counts as
+                             abandoned only after this computer has itself seen
+                             it go unrenewed for the lease, timed on its own
+                             clock — or when its time is over 10 minutes past the
+                             lease. Clocks on different computers are never
+                             compared directly.
+  Open notice .............. Office-style owner file "~$name.lock" (IOGC),
+                             renewed every minute; ended when not renewed for
+                             3 minutes (+ the same clock allowance).
+  Protocol gate ............ like SQLite's file-format version numbers:
+                             .xtes-save-protocol.json { minimumProtocol }. This
+                             app is protocol 2. Lower → raised; higher → server
+                             writes refused (EPROTOCOL) and kept on the PC.
+  Path keys ................ case-insensitive, Unicode NFC (UAX #15), so the
+                             same name typed on Windows or Mac is one record.
+  Server detection ......... UNC paths, and mapped drives found with
+                             Get-CimInstance Win32_LogicalDisk (DriveType 4),
+                             refreshed every minute. A file on S:\ is linked
+                             by its \\server\share path, so it still works on a
+                             PC that maps the share to another letter.
+  Not recognised as server . still gets the conflict check and the write lock;
+                             only badges, the pause switch, missing-file
+                             protection and the protocol gate need recognition.
+
+Guarantee — read this carefully
+-------------------------------
+A Windows file share can't reject a writer whose lock expired while it was
+writing (it has no fencing-token support; see Kleppmann, "How to do distributed
+locking", 2016). The lock is also cooperative: File Explorer, sync tools and
+other programs ignore it. So the guarantee on a share is:
+
+    NEVER LOSE A VERSION: every version that is replaced is kept first (version
+    history, "server copy" / "other copy" files), and every save is verified.
+
+not "never overwrite". If a stronger guarantee is ever required, the storage
+must enforce it — e.g. SharePoint/OneDrive through Microsoft Graph, where a save
+with a stale ETag in If-Match is rejected by the server itself.
+
+
+-------------------------------------------------------------------------------
+PART 7 — WINDOWS AND MAC ON THE SAME SERVER
+-------------------------------------------------------------------------------
+
+  * Both follow the same protocol and see each other's lock files, because those
+    sit next to the report on the share.
+  * A Mac sees the share as /Volumes/<Share>; the app maps that to the same
+    \\server\share name Windows uses when checking names and path lengths.
+  * New file names are checked against Windows' rules on every computer:
+    no < > : " / \ | ? *, no control characters, no trailing space or full stop,
+    not CON / PRN / AUX / NUL / COM1–9 / LPT1–9, name up to 255 characters, full
+    path (as Windows sees it) up to 259 characters.
+  * Macs leave "._<name>" and ".DS_Store" files on shares. They're harmless; the
+    app refuses to open "._" files as reports and skips them on import.
+  * Each computer keeps its own records (links, versions, waiting saves) in its
+    own data folder. Nothing about those records is stored on the share or in
+    the report file, so copying a report never copies them.
+
+Still to verify on the real office share with both a PC and a Mac: see the
+checklist in docs/move-to-server-status.md ("Office share checklist").

@@ -66,7 +66,7 @@ const WaitingUploads: React.FC = () => {
                         <p className="font-semibold text-gray-800 dark:text-gray-100">Waiting for the server</p>
                         <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 px-1" aria-label="Close">✕</button>
                     </div>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">Saved safely on this PC. They’re saved to the server automatically once it can be reached.</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">Saved safely on this computer. They’re saved to the server automatically once it can be reached.</p>
                     <ul className="divide-y divide-gray-100 dark:divide-white/10 max-h-64 overflow-auto">
                         {items.map(m => {
                             const st = (m as any).status as string | undefined;

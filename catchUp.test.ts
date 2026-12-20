@@ -180,7 +180,12 @@ describe('open-file lock (IOGC)', () => {
         fs.unlinkSync(lock.lockPathFor(f));
         // A session that stopped renewing its marker has ended (its age alone wouldn't prove that).
         fs.writeFileSync(lock.lockPathFor(f), JSON.stringify({ user: 'jane', machine: 'FIELD-07', since: Date.now() - 13 * 3600_000, session: 'old' }));
-        const old = new Date(Date.now() - 4 * 60_000);
+        // Not renewed for 4 minutes by its own clock: that could just be clocks 4 minutes apart.
+        const recent = new Date(Date.now() - 4 * 60_000);
+        fs.utimesSync(lock.lockPathFor(f), recent, recent);
+        expect((await lock.acquireLock(f)).acquired).toBe(false);
+        // Not renewed for an hour: beyond any clock difference, so the session has ended.
+        const old = new Date(Date.now() - 3600_000);
         fs.utimesSync(lock.lockPathFor(f), old, old);
         const stale = await lock.acquireLock(f);
         expect(stale.acquired).toBe(true);

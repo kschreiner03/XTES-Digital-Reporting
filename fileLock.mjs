@@ -14,11 +14,32 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import { execFile } from 'child_process';
+import { readFresh } from './safeWrite.mjs';
 
 let MARKER_STALE_MS = 3 * 60 * 1000;   // not renewed for this long → session ended
 const MARKER_RENEW_MS = 60 * 1000;
 /** Tests only. */
 export function _setMarkerStale(ms) { MARKER_STALE_MS = ms; }
+
+// ─── Clocks differ between computers ─────────────────────────────────────────
+// A lock file's time is set by its holder's clock (it renews by touching the file), and a
+// Mac and a Windows PC can be minutes apart. Comparing that time with this computer's
+// clock could take over a lock that is still in use. So a lock counts as abandoned only
+// once this computer has itself watched it go unrenewed for the full period (measured on
+// its own clock), or once its time is older than any plausible clock difference.
+let SKEW_ALLOWANCE_MS = 10 * 60_000;
+/** Tests only. */
+export function _setSkewAllowance(ms) { SKEW_ALLOWANCE_MS = ms; }
+const watched = new Map(); // lock path -> { sig, since } (since: this computer's clock)
+/** Has the lock at `lp` (identity `sig`, file time `mtimeMs`) gone unrenewed for `periodMs`? */
+function unrenewedFor(lp, sig, mtimeMs, periodMs) {
+  const now = Date.now();
+  const w = watched.get(lp);
+  if (!w || w.sig !== sig) watched.set(lp, { sig, since: now });
+  if (watched.size > 500) watched.delete(watched.keys().next().value);
+  if (now - watched.get(lp).since >= periodMs) return true;
+  return now - mtimeMs > periodMs + SKEW_ALLOWANCE_MS;
+}
 const session = crypto.randomBytes(8).toString('hex');
 const held = new Set(); // lock file paths this app instance created
 const me = () => ({ user: os.userInfo().username, machine: os.hostname() });
@@ -27,8 +48,9 @@ export const lockPathFor = (filePath) => path.join(path.dirname(filePath), `~$${
 
 const readLock = async (lp) => {
   try {
-    const [txt, st] = await Promise.all([fs.promises.readFile(lp, 'utf8'), fs.promises.stat(lp)]);
-    return { ...JSON.parse(txt), renewedAt: st.mtimeMs };
+    const [txt, st] = await Promise.all([readFresh(lp).then(String), fs.promises.stat(lp)]);
+    // Empty or cut short: its computer crashed while creating it. It names nobody, so it holds nothing.
+    try { return { ...JSON.parse(txt), renewedAt: st.mtimeMs }; } catch { return { broken: true, renewedAt: st.mtimeMs }; }
   } catch { return null; }
 };
 // Renew our markers while their reports are open.
@@ -52,8 +74,8 @@ export async function acquireLock(filePath, force = false) {
   const existing = await readLock(lp);
   const self = me();
   let replacedStale = null;
-  if (existing && existing.session !== session) {
-    const ended = Date.now() - existing.renewedAt > MARKER_STALE_MS;
+  if (existing && !existing.broken && existing.session !== session) {
+    const ended = unrenewedFor(lp, `${existing.session}:${existing.renewedAt}`, existing.renewedAt, MARKER_STALE_MS);
     if (!ended && !force) return { acquired: false, heldBy: { user: existing.user, machine: existing.machine, since: existing.since } };
     if (ended) replacedStale = { user: existing.user, machine: existing.machine, since: existing.since };
   }
@@ -64,6 +86,7 @@ export async function acquireLock(filePath, force = false) {
     held.add(lp);
     if (!renewTimer) { renewTimer = setInterval(renewAll, MARKER_RENEW_MS); renewTimer.unref?.(); }
     if (process.platform === 'win32') execFile('attrib', ['+h', lp], { windowsHide: true }, () => {});
+    else if (process.platform === 'darwin') execFile('/usr/bin/chflags', ['hidden', lp], () => {}); // hidden in Finder too
     return { acquired: true, replacedStale };
   } catch (err) {
     return { acquired: false, error: err.code === 'EACCES' || err.code === 'EPERM' ? 'No permission to create a lock in that folder.' : err.message };
@@ -95,7 +118,8 @@ export function releaseAllLocks() {
 // the read-back check, to recording the result. Created with exclusive-create on the
 // share itself, so two computers can't hold it at once (an in-process queue can't
 // coordinate two laptops). The holder renews it every few seconds; a lock not renewed
-// for WRITE_LEASE_MS is abandoned (crashed or disconnected writer) and may be taken over.
+// for WRITE_LEASE_MS is abandoned (crashed or disconnected writer) and may be taken over
+// (judged without trusting the other computer's clock: see unrenewedFor above).
 // Before publishing, the writer checks it still owns the lock (fencing).
 // Cooperative: other apps, Explorer and sync tools don't take part.
 let WRITE_LEASE_MS = 60_000;
@@ -121,25 +145,34 @@ export async function withServerWriteLock(filePath, fn) {
   const deadline = Date.now() + ACQUIRE_WAIT_MS;
   for (;;) {
     try {
-      await fs.promises.writeFile(lp, JSON.stringify({ token, session, ...me(), at: Date.now() }), { flag: 'wx' });
+      await fs.promises.writeFile(lp, JSON.stringify({ at: Date.now(), token, session, ...me() }), { flag: 'wx' });
       break;
     } catch (err) {
       if (['ENOENT', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNRESET', 'EIO'].includes(err.code)) return { offline: true };
       if (err.code !== 'EEXIST') return { unavailable: true, error: err.code === 'EACCES' || err.code === 'EPERM' ? 'No permission to create files in that server folder.' : (err.message || 'Could not lock the server file.') };
-      let st = null, holder = null;
-      try { st = await fs.promises.stat(lp); holder = JSON.parse(await fs.promises.readFile(lp, 'utf8')); } catch { /* released meanwhile */ }
-      if (st && Date.now() - st.mtimeMs > WRITE_LEASE_MS) {
+      // `raw` can be empty: a computer that crashed while creating its lock. That expires like any other.
+      let st = null, raw = null, holder = null;
+      try { st = await fs.promises.stat(lp); raw = String(await readFresh(lp)); } catch { /* released meanwhile */ }
+      try { holder = JSON.parse(raw); } catch { /* broken lock: nobody to name */ }
+      if (st && raw != null && unrenewedFor(lp, `${holder?.token}:${holder?.at}:${st.mtimeMs}`, st.mtimeMs, WRITE_LEASE_MS)) {
         // Abandoned: remove it only if it's still the same abandoned lock.
-        try { const again = JSON.parse(await fs.promises.readFile(lp, 'utf8')); if (again.token === holder?.token) await fs.promises.unlink(lp); } catch { /* gone */ }
-        continue;
+        let removed = false;
+        try { if (String(await readFresh(lp)) === raw) { await fs.promises.unlink(lp); removed = true; } } catch (e) { removed = e.code === 'ENOENT'; }
+        if (removed && Date.now() <= deadline) continue;
       }
       if (Date.now() > deadline) return { busy: true, holder: holder ? { user: holder.user, machine: holder.machine } : null };
       await sleep(250 + Math.random() * 250);
     }
   }
-  const ours = async () => { try { return JSON.parse(await fs.promises.readFile(lp, 'utf8')).token === token; } catch { return false; } };
+  const ours = async () => { try { return JSON.parse(String(await readFresh(lp))).token === token; } catch { return false; } };
   const beat = setInterval(async () => {
-    if (await ours()) { const t = new Date(); fs.promises.utimes(lp, t, t).catch(() => {}); }
+    // Renewed in the contents as well as the file time: a Mac can go on seeing an old file time.
+    // Only the 13 digits of "at" are overwritten ({"at":…), so the file is never seen half-written.
+    if (await ours()) {
+      const t = new Date();
+      await fs.promises.open(lp, 'r+').then(async h => { try { await h.write(String(t.getTime()), 6); } finally { await h.close(); } }).catch(() => {});
+      fs.promises.utimes(lp, t, t).catch(() => {});
+    }
   }, HEARTBEAT_MS);
   const release = async () => { clearInterval(beat); if (await ours()) await fs.promises.unlink(lp).catch(() => {}); };
   const fence = async () => { if (!(await ours())) throw Object.assign(new Error('Another writer took over the server file.'), { code: 'ELOCKLOST' }); };

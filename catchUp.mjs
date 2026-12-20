@@ -14,7 +14,7 @@
 // Each result is reported through `notify` so the app can show it.
 import * as recovery from './recoveryStore.mjs';
 import crypto from 'crypto';
-import { finishWaitingSave, serverWritesPaused } from './serverLinks.mjs';
+import { finishWaitingSave, repairInterrupted, serverWritesPaused } from './serverLinks.mjs';
 /** Short code for a report in logs (no paths or names in the log). */
 export const logId = (p) => crypto.createHash('sha1').update(String(p).toLowerCase()).digest('hex').slice(0, 8);
 
@@ -29,6 +29,7 @@ export async function catchUpNow(notify, { force = false, log } = {}) {
   running = true;
   const results = [];
   try {
+    if (!serverWritesPaused()) await repairInterrupted();
     const entries = (await recovery.listPending()) || [];
     for (const meta of entries) {
       const target = meta.targetPath;
@@ -41,6 +42,9 @@ export async function catchUpNow(notify, { force = false, log } = {}) {
       const entry = await recovery.readPending(target);
       if (!entry) continue;
       const outcome = await finishWaitingSave(target, entry.payload, entry.meta).catch(() => 'error');
+      // Replaced or withdrawn while it was being sent (a newer save, "Use theirs"): nothing to report.
+      const still = outcome === 'saved' || (await recovery.readPending(target))?.meta.savedAt === entry.meta.savedAt;
+      if (!still) { attempts.delete(target); continue; }
       results.push({ targetPath: target, outcome });
       log?.(`catch-up report=${logId(target)} rev=${meta.revision || '-'} outcome=${outcome} waited=${Math.round((Date.now() - meta.savedAt) / 1000)}s`);
       if (outcome === 'saved') {

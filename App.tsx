@@ -176,7 +176,7 @@ const App: React.FC = () => {
         }
     }, []);
 
-    // Recovered (AutoRecover) or waiting (saved on this PC while offline) report contents:
+    // Recovered (AutoRecover) or waiting (saved on this computer while offline) report contents:
     // open them in their editor, linked to their file, with the changes still to be saved.
     useEffect(() => {
         const onOpenData = (e: Event) => {

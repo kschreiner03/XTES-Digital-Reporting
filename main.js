@@ -46,7 +46,8 @@ const REPORT_ISSUE_URL = process.env.REPORT_ISSUE_URL || 'https://forms.office.c
 const ALLOWED_EXTENSIONS = ['.dfr', '.spdfr', '.plog', '.clog', '.iogc', '.json'];
 
 // Every project save goes through safeWriteFile (see safeWrite.js).
-import { safeWriteFile, isNetworkPath } from './safeWrite.mjs'; // bundled into the build (with atomically)
+import { safeWriteFile, isNetworkPath, portablePathProblem, isMacHelperFile } from './safeWrite.mjs'; // bundled into the build (with atomically)
+import { initProtocolGate } from './protocolGate.mjs';
 import * as recovery from './recoveryStore.mjs'; // AutoRecover + saves waiting for the server
 import * as serverLinks from './serverLinks.mjs'; // Move to server: local copy ↔ server file
 import * as fileLock from './fileLock.mjs';       // "Open on another laptop" lock (IOGC) + server write lock
@@ -718,14 +719,15 @@ app.whenReady().then(() => {
     });
 
     if (filePath) {
-      // On the server: the same write lock and checks as every other server save.
-      const onServer = await isNetworkPath(filePath).catch(() => false);
-      const written = onServer
-        ? await serverLinks.checkedWrite(filePath, data, { onProgress: saveProgressTo(event, filePath) })
-        : await safeWriteFile(filePath, data, saveProgressTo(event, filePath));
+      // A report saved on any computer must open on every one (Mac names Windows can't use).
+      const portable = await portablePathProblem(filePath);
+      if (portable) return { success: false, code: 'EBADNAME', error: portable };
+      // Wherever it is (server, synced folder, this computer): the same conflict check and write lock.
+      // The user already confirmed "Replace" in the dialog, so a file changed meanwhile is
+      // replaced, with the other version kept as a copy beside it (never lost).
+      const written = await serverLinks.checkedWrite(filePath, data, { force: true, onProgress: saveProgressTo(event, filePath) });
       const result = await withNetworkFlag(written, filePath);
-      if (result.success && !onServer) serverLinks.noteFile(filePath, Buffer.from(data));
-      else saveLog(`save-as failed report=${logId(filePath)} code=${result.code || '-'}`);
+      if (!result.success) saveLog(`save-as failed report=${logId(filePath)} code=${result.code || '-'}`);
       return result.success ? { ...result, path: filePath } : result;
     }
     return { success: false };
@@ -747,7 +749,7 @@ app.whenReady().then(() => {
   ipcMain.handle('recovery-clear', guarded((id) => recovery.clearRecovery(id)));
   ipcMain.handle('recovery-list', guarded(() => recovery.listRecovery()));
   ipcMain.handle('recovery-read', guarded((id) => recovery.readRecovery(id)));
-  ipcMain.handle('pending-save', guarded((targetPath, meta, payload) => recovery.savePending(targetPath, meta, payload)));
+  ipcMain.handle('pending-save', guarded((targetPath, meta, payload) => recovery.savePending(targetPath, { ...meta, baseSha: serverLinks.baseVersionOf(targetPath) }, payload)));
   ipcMain.handle('pending-clear', guarded((targetPath) => recovery.clearPending(targetPath)));
   ipcMain.handle('pending-list', guarded(() => recovery.listPending()));
   ipcMain.handle('pending-read', guarded((targetPath) => recovery.readPending(targetPath)));
@@ -770,6 +772,7 @@ app.whenReady().then(() => {
 
   // Move to server (see serverLinks.mjs).
   serverLinks.initServerLinks(app.getPath('userData'));
+  initProtocolGate(app.getVersion());
   versions.initVersions(app.getPath('userData'));
   ipcMain.handle('link-get', (_e, p) => serverLinks.findLink(p));
   ipcMain.handle('link-status', guarded((p) => serverLinks.linkStatus(p)));
@@ -874,6 +877,10 @@ app.whenReady().then(() => {
 
     if (filePaths && filePaths.length > 0) {
       const chosenPath = filePaths[0];
+      if (isMacHelperFile(chosenPath)) {
+        await dialog.showMessageBox(window, { type: 'info', title: 'Not a report', message: 'That is a hidden helper file a Mac leaves on shared folders, not a report.', detail: `Open “${path.basename(chosenPath).slice(2)}” instead.` });
+        return null;
+      }
       // Defense-in-depth: validate extension even though the dialog already filters
       const ext = path.extname(chosenPath).toLowerCase();
       if (!ALLOWED_EXTENSIONS.includes(ext)) {
@@ -881,8 +888,8 @@ app.whenReady().then(() => {
         return null;
       }
       try {
-        const data = await fs.promises.readFile(chosenPath, 'utf-8');
-        serverLinks.noteFile(chosenPath, Buffer.from(data));
+        const data = (await serverLinks.readReport(chosenPath)).toString('utf-8');
+        await serverLinks.noteFile(chosenPath, Buffer.from(data)); // record which version was opened (conflict check)
         return { data, path: chosenPath };
       } catch (err) {
         console.error('Failed to read project file:', err);
@@ -906,6 +913,7 @@ app.whenReady().then(() => {
         return { success: false, error: 'Absolute path required.' };
     }
 
+    if (isMacHelperFile(filePath)) return { success: false, error: `That is a hidden helper file a Mac leaves on shared folders, not a report. Open “${path.basename(filePath).slice(2)}” instead.` };
     const ext = path.extname(filePath).toLowerCase();
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
         console.error(`Blocked attempt to read unauthorized file type: ${filePath}`);
@@ -913,8 +921,8 @@ app.whenReady().then(() => {
     }
 
     try {
-      const data = fs.readFileSync(filePath, 'utf-8');
-      serverLinks.noteFile(filePath, Buffer.from(data));
+      const data = (await serverLinks.readReport(filePath)).toString('utf-8');
+      await serverLinks.noteFile(filePath, Buffer.from(data)); // record which version was opened (conflict check)
       return { success: true, data, path: filePath };
     } catch (err) {
       console.error('Failed to read file:', err);
@@ -1090,7 +1098,9 @@ app.whenReady().then(() => {
 
     if (filePaths && filePaths.length > 0) {
       try {
-        const filesContent = filePaths.map(filePath => {
+        const usable = filePaths.filter(p => !isMacHelperFile(p)); // Mac "._" helpers beside real files
+        if (!usable.length) return { success: false, error: 'Those are hidden helper files a Mac leaves on shared folders, not reports.' };
+        const filesContent = usable.map(filePath => {
           // Verify file extensions even for bulk load
           const ext = path.extname(filePath).toLowerCase();
           // PDFs are allowed only here (photo import), not for opening projects
@@ -1102,7 +1112,7 @@ app.whenReady().then(() => {
           }
           return fs.readFileSync(filePath, 'utf-8');
         });
-        return { success: true, data: filesContent, names: filePaths.map(p => path.basename(p)) };
+        return { success: true, data: filesContent, names: usable.map(p => path.basename(p)) };
       } catch (err) {
         console.error('Failed to read project files:', err);
         return { success: false, error: err.message };
