@@ -32,13 +32,20 @@ const onServer = () => { try { return JSON.parse(fs.readFileSync(path.join(SERVE
 let t = Date.now(), r = await links.checkedWrite(big, doc('one'));
 ok('60 MB report saved', r.success && onServer() === 'one', `(${Date.now() - t} ms) ${r.error || ''}`);
 if (process.platform === 'win32') {
+  // Stop file sharing while a 200 MB report is being written. PowerShell is started beforehand.
+  const go = path.join(d, 'go'), stopped = path.join(d, 'stopped');
+  const huge = (t) => JSON.stringify({ t, p: 'y'.repeat(200e6) }), two = huge('two');
+  spawn('powershell', ['-NoProfile', '-Command', `Set-Content '${d}\\ready' 1; while (!(Test-Path '${go}')) { Start-Sleep -Milliseconds 20 }; Stop-Service LanmanServer -Force; Set-Content '${stopped}' 1; Start-Sleep 30; Start-Service LanmanServer`], { stdio: 'ignore' });
+  while (!fs.existsSync(path.join(d, 'ready'))) await nap(50);
   t = Date.now();
-  const saving = links.checkedWrite(big, doc('two'));
-  spawn('powershell', ['-NoProfile', '-Command', 'Stop-Service LanmanServer -Force; Start-Sleep 30; Start-Service LanmanServer'], { stdio: 'ignore' });
-  r = await saving;
+  const saving = links.checkedWrite(big, two, { onProgress: ({ pct }) => { if (pct > 10 && !fs.existsSync(go)) fs.writeFileSync(go, '1'); } });
+  let during = false;
+  const watch = setInterval(() => { if (fs.existsSync(stopped)) during = true; }, 50);
+  r = await saving; clearInterval(watch);
+  console.log(`      server went away during the save: ${during ? 'yes' : 'no'}`);
   console.log(`      server stopped for 30 s: save ${r.success ? 'completed' : `stopped with ${r.code}`} after ${Date.now() - t} ms`);
   if (r.success) ok('a confirmed save really is on the server', onServer() === 'two', onServer());
-  else await recovery.savePending(big, { title: 'big', filePath: big, baseSha: links.baseVersionOf(big) }, doc('two'));
+  else await recovery.savePending(big, { title: 'big', filePath: big, baseSha: links.baseVersionOf(big) }, two);
   for (let i = 0; i < 60 && onServer() !== 'two'; i++) { await catchUpNow(() => {}, { force: true }); await nap(2000); }
   ok('the report arrives once the server is back', onServer() === 'two', onServer());
 }

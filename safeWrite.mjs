@@ -325,7 +325,8 @@ function parseLinuxMounts(text) {
 function listNetworkDrives() {
   if (networkDrives && (drivesFixed || Date.now() - drivesAt < DRIVES_TTL_MS)) return networkDrives;
   drivesAt = Date.now();
-  networkDrives = new Promise((resolve) => {
+  const previous = networkDrives;
+  const latest = new Promise((resolve) => {
     if (process.platform === 'win32') {
       execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID + '|' + $_.ProviderName }"],
@@ -344,6 +345,13 @@ function listNetworkDrives() {
       fs.promises.readFile('/proc/mounts', 'utf8').then(parseLinuxMounts, () => new Map()).then(resolve);
     }
   });
+  // Starting PowerShell can take seconds: once there is a list, go on using it while the new one
+  // is fetched, so a save never waits for it.
+  if (process.platform === 'win32' && previous) {
+    latest.then((map) => { if (!drivesFixed) networkDrives = Promise.resolve(map); });
+    return previous;
+  }
+  networkDrives = latest;
   return networkDrives;
 }
 /** Tests only: pretend these drive letters / mount points are network shares. */

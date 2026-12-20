@@ -4,11 +4,12 @@
 // recovery at each boundary, version history, and a randomised stress run.
 // Real temporary folders stand in for the laptop and the server share; a second
 // "computer" is simulated by a lock file with another owner.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import * as links from './serverLinks.mjs';
+import { isNetworkPath } from './safeWrite.mjs';
 import * as recovery from './recoveryStore.mjs';
 import * as versions from './versions.mjs';
 import * as lock from './fileLock.mjs';
@@ -44,6 +45,9 @@ const otherComputerLock = (file: string, ageMs = 0) => {
     if (ageMs) { const t = new Date(Date.now() - ageMs); fs.utimesSync(lp, t, t); }
     return lp;
 };
+
+// Windows lists its network drives through PowerShell, which is slow to start the first time.
+beforeAll(async () => { await isNetworkPath('C:\\x'); }, 30_000);
 
 describe('server write lock (shared by every computer)', () => {
     it('waits while another computer is writing, and keeps the save waiting', async () => {
